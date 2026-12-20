@@ -73,7 +73,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 	// 如果有 replay state，注入为 sticky 偏好
 	var preferredSticky *balancer.SessionEntry
 	if responsesReplayState != nil {
-		preferredSticky = responsesReplayStateToSticky(responsesReplayState)
+		preferredSticky = wsConversationStateToSticky(responsesReplayState)
 		if preferredSticky != nil {
 			log.Debugf("HTTP replay sticky routing preference (channel=%d, key=%d)", preferredSticky.ChannelID, preferredSticky.ChannelKeyID)
 		}
@@ -123,16 +123,9 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 	var lastResult attemptResult
 	retryChannels := make(map[int]bool)
 
-	// 同通道重试次数：启用时使用配置值，否则 1 次（不重试）
-	maxSameChannelRetries := 1
-	if group.RetryEnabled {
-		maxSameChannelRetries = group.MaxRetries
-		if maxSameChannelRetries <= 0 {
-			maxSameChannelRetries = 3
-		}
-	}
+	maxRounds := retryRounds(&group)
 
-	for round := 0; round < maxSameChannelRetries; round++ {
+	for round := 0; round < maxRounds; round++ {
 		if round > 0 {
 			iter.Reset()
 		}
@@ -204,30 +197,11 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 				requestModel, group.Mode, channel.Name, item.ModelName,
 				iter.Index()+1, iter.Len(), iter.IsSticky())
 
-			selectOpts := dbmodel.ChannelKeySelectOptions{
-				ExcludeKeyIDs:  make(map[int]struct{}),
-				PreferredKeyID: iter.StickyKeyID(),
-			}
-			var usedKey dbmodel.ChannelKey
-			for {
-				usedKey = channel.GetChannelKey(selectOpts)
-				if usedKey.ChannelKey == "" {
-					break
-				}
-				if !iter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name) {
-					break
-				}
-				selectOpts.ExcludeKeyIDs[usedKey.ID] = struct{}{}
-				usedKey = dbmodel.ChannelKey{}
-			}
+			usedKey := iter.SelectChannelKey(channel)
 			if usedKey.ChannelKey == "" {
-				if len(selectOpts.ExcludeKeyIDs) == 0 {
-					iter.Skip(channel.ID, 0, channel.Name, "no available key")
-				}
 				continue
 			}
 
-			var result attemptResult
 			// 每轮每个渠道只尝试一次；下一轮按原候选顺序继续。
 			ra := &relayAttempt{
 				relayRequest:         req,
@@ -236,15 +210,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 				usedKey:              usedKey,
 				firstTokenTimeOutSec: group.FirstTokenTimeOut,
 			}
-			result = ra.attempt()
-			if result.Success || result.Written || result.Canceled || result.ResetConversation || !isRetryableStatus(result.StatusCode) {
-				retryChannels[channel.ID] = false
-			} else {
-				retryChannels[channel.ID] = true
+			result := ra.attempt()
+			if round+1 < maxRounds {
+				retryChannels[channel.ID] = result.channelFailed() && isRetryableStatus(result.StatusCode)
 			}
 
 			// 同通道重试耗尽后记录熔断器失败
-			if !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
+			if result.channelFailed() {
 				failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
 				balancer.RecordFailure(channel.ID, usedKey.ID, internalRequest.Model, failureKind)
 				outlierwindow.Report(channel.ID, false, result.StatusCode, time.Now())
@@ -271,22 +243,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 						}
 					}
 					if internalResponse != nil {
-						// 如果是 exact replay 请求，基于已有状态继续累积
-						var newState *wsConversationState
-						if req.internalRequest.IsOpenAIExactReplayRequest() && responsesReplayState != nil {
-							newState = cloneWSConversationState(responsesReplayState)
-							if newState != nil {
-								newState.ChannelID = channel.ID
-								newState.ChannelKeyID = usedKey.ID
-							}
-						}
+						// 加载时已复制，当前请求独占该状态。
+						newState := responsesReplayState
 						if newState == nil {
-							newState = &wsConversationState{
-								RequestModel: requestModel,
-								ChannelID:    channel.ID,
-								ChannelKeyID: usedKey.ID,
-							}
+							newState = &wsConversationState{}
 						}
+						newState.ChannelID = channel.ID
+						newState.ChannelKeyID = usedKey.ID
 						newState.ApplySuccessfulTurn(req.internalRequest, internalResponse)
 						if newState.LastResponseID != "" {
 							ttl := wsConversationStateTTL(group.SessionKeepTime)
@@ -348,7 +311,8 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 
 	// 透传 429/503 状态码和 Retry-After 头，让客户端 SDK 的重试机制接管
 	if isPassthroughStatus(lastResult.StatusCode) {
-		if lastResult.RetryAfter > 0 {
+		hb.Stop()
+		if lastResult.RetryAfter > 0 && !c.Writer.Written() {
 			c.Header("Retry-After", fmt.Sprintf("%d", int(lastResult.RetryAfter.Seconds())))
 		}
 		hb.FlushOrError(c, lastResult.StatusCode, "channel failed")
@@ -368,9 +332,22 @@ func circuitFailureKind(retryEnabled bool, statusCode int) balancer.FailureKind 
 	return balancer.FailureHard
 }
 
+func (ra *relayAttempt) finishSuccessfulAttempt(span *balancer.AttemptSpan) attemptResult {
+	op.ChannelKeyRecordUsage(ra.usedKey, ra.metrics.Stats.InputCost+ra.metrics.Stats.OutputCost)
+	span.End(dbmodel.AttemptSuccess, ra.usedKey.StatusCode, "")
+	op.StatsChannelUpdate(ra.channel.ID, dbmodel.StatsMetrics{
+		WaitTime:       span.Duration().Milliseconds(),
+		RequestSuccess: 1,
+	})
+	balancer.RecordSuccess(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
+	balancer.SetSticky(ra.apiKeyID, ra.requestModel, ra.channel.ID, ra.usedKey.ID)
+	return attemptResult{Success: true, StatusCode: ra.usedKey.StatusCode}
+}
+
 // attempt 统一管理一次通道尝试的完整生命周期
 func (ra *relayAttempt) attempt() attemptResult {
 	ra.metrics.responseModelTrace = responseModelTrace{UpstreamRequestModel: strings.TrimSpace(ra.internalRequest.Model)}
+	ra.metrics.TransportInputTokens, ra.metrics.transportCount = nil, nil
 	ra.metrics.UpstreamFailed = false
 	span := ra.iter.StartAttempt(ra.channel.ID, ra.usedKey.ID, ra.channel.Name)
 
@@ -387,33 +364,15 @@ func (ra *relayAttempt) attempt() attemptResult {
 	ra.usedKey.LastUseTimeStamp = time.Now().Unix()
 
 	if fwdErr == nil {
-		// ====== 成功 ======
-		// Passthrough handlers collect response at stream end via PassthroughConfig.CollectMetrics
 		ra.collectResponse()
-		ra.usedKey.TotalCost += ra.metrics.Stats.InputCost + ra.metrics.Stats.OutputCost
-		op.ChannelKeyUpdate(ra.usedKey)
-
-		span.End(dbmodel.AttemptSuccess, statusCode, "")
-
-		// Channel 维度统计
-		op.StatsChannelUpdate(ra.channel.ID, dbmodel.StatsMetrics{
-			WaitTime:       span.Duration().Milliseconds(),
-			RequestSuccess: 1,
-		})
-
-		// 熔断器：记录成功
-		balancer.RecordSuccess(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
-		// 会话保持：更新粘性记录
-		balancer.SetSticky(ra.apiKeyID, ra.requestModel, ra.channel.ID, ra.usedKey.ID)
-
-		return attemptResult{Success: true}
+		return ra.finishSuccessfulAttempt(span)
 	}
 
 	// ====== 失败 ======
 	// Prefer first-token timeout over generic cancel: attachFirstTokenBudget cancels
 	// with errFirstTokenTimeout, but some stacks still surface as context.Canceled.
 	if isFirstTokenTimeout(ra.requestContext(), fwdErr) {
-		op.ChannelKeyUpdate(ra.usedKey)
+		op.ChannelKeyRecordUsage(ra.usedKey, 0)
 		span.End(dbmodel.AttemptFailed, statusCode, "timeout=first_token: "+fwdErr.Error())
 		op.StatsChannelUpdate(ra.channel.ID, dbmodel.StatsMetrics{
 			WaitTime:      span.Duration().Milliseconds(),
@@ -438,30 +397,17 @@ func (ra *relayAttempt) attempt() attemptResult {
 		// 尚未读到、读侧会收到 context canceled。内容已完整交付，应按成功收口，
 		// 避免 HTTP 200 + 完整 token 却被记为 success=false。
 		if written && streamResponseCompleted(ra.metrics.InternalResponse) {
-			if statusCode == 0 {
+			if statusCode < 200 || statusCode >= 300 {
 				statusCode = http.StatusOK
 			}
 			ra.usedKey.StatusCode = statusCode
-			ra.usedKey.TotalCost += ra.metrics.Stats.InputCost + ra.metrics.Stats.OutputCost
-			op.ChannelKeyUpdate(ra.usedKey)
-
-			span.End(dbmodel.AttemptSuccess, statusCode, "")
-
-			op.StatsChannelUpdate(ra.channel.ID, dbmodel.StatsMetrics{
-				WaitTime:       span.Duration().Milliseconds(),
-				RequestSuccess: 1,
-			})
-
-			balancer.RecordSuccess(ra.channel.ID, ra.usedKey.ID, ra.internalRequest.Model)
-			balancer.SetSticky(ra.apiKeyID, ra.requestModel, ra.channel.ID, ra.usedKey.ID)
-
 			log.Debugf("client canceled after complete stream (finish_reason present), treating as success")
-			return attemptResult{Success: true, StatusCode: statusCode}
+			return ra.finishSuccessfulAttempt(span)
 		}
 
 		// Client/proxy aborted the request. This is not an upstream channel fault:
 		// mark attempt as skipped so logs/stats don't look like provider outage.
-		op.ChannelKeyUpdate(ra.usedKey)
+		op.ChannelKeyRecordUsage(ra.usedKey, 0)
 		msg := "client canceled request"
 		if written {
 			msg = "client canceled after partial stream"
@@ -493,7 +439,7 @@ func (ra *relayAttempt) attempt() attemptResult {
 		log.Warnf("upstream failure (channel_id=%d status=%d failover=%s remaining_candidates=%d)", ra.channel.ID, statusCode, reason, remaining)
 	}
 
-	op.ChannelKeyUpdate(ra.usedKey)
+	op.ChannelKeyRecordUsage(ra.usedKey, 0)
 	span.End(dbmodel.AttemptFailed, statusCode, failMsg)
 
 	// Channel 维度统计

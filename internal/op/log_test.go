@@ -1,7 +1,9 @@
 package op
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ func resetRelayLogStateForTest() {
 
 	relayLogRecentLock.Lock()
 	relayLogRecent = make([]model.RelayLog, 0, relayLogRecentMaxSize)
+	relayLogRecentBytes = 0
 	relayLogRecentLock.Unlock()
 
 	relayLogDroppedTotal.Store(0)
@@ -27,6 +30,83 @@ func resetRelayLogStateForTest() {
 		default:
 			return
 		}
+	}
+}
+
+func TestRelayLogRecentByteLimit(t *testing.T) {
+	resetRelayLogStateForTest()
+	t.Cleanup(resetRelayLogStateForTest)
+	body := strings.Repeat("x", relayLogRecentMaxBytes/2)
+	appendRelayLogRecent(model.RelayLog{ID: 1, RequestContent: body}, false)
+	appendRelayLogRecent(model.RelayLog{ID: 2, RequestContent: body}, false)
+	if len(relayLogRecent) != 1 || relayLogRecent[0].ID != 2 || relayLogRecentBytes > relayLogRecentMaxBytes {
+		t.Fatalf("unexpected recent buffer: count=%d bytes=%d", len(relayLogRecent), relayLogRecentBytes)
+	}
+
+	oversized := model.RelayLog{ID: 3, RequestContent: body, ResponseContent: body}
+	appendRelayLogRecent(oversized, true)
+	if _, ok := relayLogFindRecent(oversized.ID); ok {
+		t.Fatal("an oversized summary would shadow the full persisted row")
+	}
+	appendRelayLogRecent(oversized, false)
+	if summary, ok := relayLogFindRecent(oversized.ID); !ok || summary.RequestContent != "" || summary.ResponseContent != "" {
+		t.Fatal("expected only the summary for an oversized memory-only entry")
+	}
+}
+
+func TestRelayLogStreamTokenSingleUseAndExpiry(t *testing.T) {
+	token, err := RelayLogStreamTokenCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- RelayLogStreamTokenConsume(token) }()
+	}
+	first, second := <-results, <-results
+	if first == second {
+		t.Fatal("exactly one subscriber should be able to use the ticket")
+	}
+
+	now := time.Now()
+	relayLogStreamTokensLock.Lock()
+	relayLogStreamTokens["expired"] = now
+	relayLogStreamTokens["abandoned"] = now
+	relayLogStreamTokens["pending"] = now.Add(time.Minute)
+	relayLogStreamTokensLock.Unlock()
+	if RelayLogStreamTokenConsume("expired") {
+		t.Fatal("expired ticket was accepted before cleanup")
+	}
+	pruneRelayLogStreamTokens(now)
+	relayLogStreamTokensLock.Lock()
+	_, retained := relayLogStreamTokens["abandoned"]
+	relayLogStreamTokensLock.Unlock()
+	if retained || !RelayLogStreamTokenConsume("pending") {
+		t.Fatal("cleanup must remove only expired tickets")
+	}
+}
+
+func TestRelayLogLightStreamAndStorageSize(t *testing.T) {
+	full := RelayLogSubscribe()
+	defer RelayLogUnsubscribe(full)
+	light := RelayLogSubscribeWithContent(false)
+	defer RelayLogUnsubscribe(light)
+	entry := model.RelayLog{ID: 4, RequestContent: "hello\n<测试>", ResponseContent: "response"}
+	notifySubscribers(entry)
+	if got := <-full; got.RequestContent != entry.RequestContent || got.ResponseContent != entry.ResponseContent {
+		t.Fatal("full subscription lost its content")
+	}
+	if got := <-light; got.ID != entry.ID || got.RequestContent != "" || got.ResponseContent != "" {
+		t.Fatal("light subscription must only contain the summary")
+	}
+	batch := []model.RelayLog{entry, relayLogLightCopy(entry)}
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := int64(len(encoded)*2 + len(batch)*4096 + 65536)
+	if got, err := relayLogBatchStorageReserve(batch); err != nil || got != want {
+		t.Fatalf("storage estimate = %d, %v, want %d", got, err, want)
 	}
 }
 

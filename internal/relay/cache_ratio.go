@@ -115,7 +115,7 @@ func (override *cacheRatioOverride) rewriteUsage(usage map[string]json.RawMessag
 }
 
 func (override *cacheRatioOverride) rewriteJSON(data []byte) []byte {
-	if override == nil {
+	if override == nil || !mayContainUsage(data) {
 		return data
 	}
 	payload := cacheUsageObject(data)
@@ -152,8 +152,12 @@ func (override *cacheRatioOverride) rewriteJSON(data []byte) []byte {
 	return rewritten
 }
 
+func mayContainUsage(data []byte) bool {
+	return bytes.Contains(data, []byte(`"usage"`)) || bytes.Contains(data, []byte(`"usageMetadata"`)) || bytes.Contains(data, []byte(`\u`))
+}
+
 func (override *cacheRatioOverride) rewriteSSE(frame []byte) []byte {
-	if override == nil {
+	if override == nil || !mayContainUsage(frame) {
 		return frame
 	}
 	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(string(frame), "\r\n", "\n"), "\r", "\n"), "\n")

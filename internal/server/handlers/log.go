@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/xuanli27/octopus/internal/op"
 	"github.com/xuanli27/octopus/internal/server/middleware"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	"github.com/xuanli27/octopus/internal/server/router"
-	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
@@ -270,21 +270,25 @@ func getStreamToken(c *gin.Context) {
 }
 
 func streamLog(c *gin.Context) {
-	token := c.Query("token")
-	if token == "" || !op.RelayLogStreamTokenVerify(token) {
+	includeContent, err := parseBoolQuery(c, "include_content", true)
+	if err != nil {
+		resp.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !op.RelayLogStreamTokenConsume(c.Query("token")) {
 		resp.Error(c, http.StatusUnauthorized, "invalid stream token")
 		return
 	}
-
-	op.RelayLogStreamTokenRevoke(token)
 
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 
-	logChan := op.RelayLogSubscribe()
+	logChan := op.RelayLogSubscribeWithContent(includeContent)
 	defer op.RelayLogUnsubscribe(logChan)
+	// Report a connected stream even when there are no new requests yet.
+	c.Writer.Flush()
 
 	ctx := c.Request.Context()
 
@@ -300,7 +304,15 @@ func streamLog(c *gin.Context) {
 			if err != nil {
 				continue
 			}
-			c.Writer.Write([]byte(fmt.Sprintf("data: %s\n\n", data)))
+			if _, err := c.Writer.WriteString("data: "); err != nil {
+				return
+			}
+			if _, err := c.Writer.Write(data); err != nil {
+				return
+			}
+			if _, err := c.Writer.WriteString("\n\n"); err != nil {
+				return
+			}
 			c.Writer.Flush()
 		}
 	}

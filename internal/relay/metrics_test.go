@@ -1,10 +1,29 @@
 package relay
 
 import (
+	"strings"
 	"testing"
 
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
+	"github.com/xuanli27/octopus/internal/utils/tokenizer"
 )
+
+func TestTransportCountUsesFinalAttempt(t *testing.T) {
+	metrics := &RelayMetrics{}
+	oldPayload := []byte(`{"model":"old","input":"` + strings.Repeat("before ", 1000) + `"}`)
+	payload := []byte(`{"model":"new","input":"` + strings.Repeat("after ", 2000) + `"}`)
+	metrics.startTransportCount(oldPayload, "old")
+	previous := metrics.transportCount
+	metrics.startTransportCount(payload, "new")
+	metrics.SetInternalResponse(&transformerModel.InternalLLMResponse{}, "new")
+	if previous != nil {
+		previous()
+	}
+	want := tokenizer.CountTokens(string(payload), "new")
+	if metrics.TransportInputTokens == nil || *metrics.TransportInputTokens != want || metrics.Stats.InputToken != int64(want) || metrics.UpstreamRequestModel != "new" {
+		t.Fatalf("last attempt lost: model=%s, tokens=%d, want %d", metrics.UpstreamRequestModel, metrics.Stats.InputToken, want)
+	}
+}
 
 // usage 完全缺失时，应使用 TransportInputTokens 兜底填充 input，output 保持 0。
 func TestSetInternalResponseFallbackWhenUsageMissing(t *testing.T) {

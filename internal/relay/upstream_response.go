@@ -9,12 +9,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tmaxmax/go-sse"
 	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
 func upstreamPayloadError(data []byte, eventType string) error {
+	// Most deltas have none of the error markers below. Escaped JSON keys
+	// and values still require full decoding.
+	if eventType != "error" && eventType != "response.failed" &&
+		!bytes.Contains(data, []byte(`"error"`)) && !bytes.Contains(data, []byte(`failed"`)) &&
+		!bytes.Contains(data, []byte(`"success"`)) && !bytes.Contains(data, []byte(`"message"`)) &&
+		!bytes.Contains(data, []byte(`\u`)) {
+		return nil
+	}
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(data, &payload) != nil {
 		if eventType == "error" {
@@ -262,16 +269,21 @@ func guardedStreamTransform(transform stream.StreamTransform, framed bool) strea
 	pendingSize := 0
 	started := false
 	return func(ctx context.Context, data []byte) ([]byte, error) {
+		// The decoder still checks upstream errors on every frame. Once the
+		// preamble is released, there is no reason to inspect content twice.
+		if started && transform != nil {
+			return transform(ctx, data)
+		}
 		ready := false
 		if framed {
-			for event, err := range sse.Read(bytes.NewReader(data), &sse.ReadConfig{MaxEventSize: maxSSEEventSize}) {
+			for frame, err := range streamFrames(data) {
 				if err != nil {
 					return nil, err
 				}
-				if err := upstreamPayloadError([]byte(event.Data), event.Type); err != nil {
+				if err := upstreamPayloadError(frame.Data, frame.Event); err != nil {
 					return nil, err
 				}
-				ready = ready || streamEventHasContent([]byte(event.Data), event.Type) || streamEventHasCompletion([]byte(event.Data), event.Type)
+				ready = ready || streamEventHasContent(frame.Data, frame.Event) || streamEventHasCompletion(frame.Data, frame.Event)
 			}
 		} else {
 			if err := upstreamPayloadError(data, ""); err != nil {
@@ -288,6 +300,9 @@ func guardedStreamTransform(transform stream.StreamTransform, framed bool) strea
 			return nil, nil
 		}
 		started = true
+		if len(pending) == 0 && transform != nil {
+			return transform(ctx, data)
+		}
 		pending = append(pending, data)
 		var output bytes.Buffer
 		for _, part := range pending {

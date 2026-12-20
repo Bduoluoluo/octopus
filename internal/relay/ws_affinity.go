@@ -6,18 +6,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xuanli27/octopus/internal/db"
 	"github.com/xuanli27/octopus/internal/model"
-	"github.com/xuanli27/octopus/internal/utils/cache"
 	"gorm.io/gorm/clause"
 )
 
-const (
-	wsAffinityCacheShards = 16
-	wsAffinityMaxTTL      = time.Hour
-)
+const wsAffinityMaxTTL = time.Hour
 
 type wsAffinityScope struct {
 	APIKeyID     int
@@ -33,27 +30,24 @@ type wsAffinityEntry struct {
 	ExpiresAt     time.Time
 }
 
-type wsAffinityStore interface {
-	Get(ctx context.Context, scope wsAffinityScope) (*wsAffinityEntry, bool)
-	Set(ctx context.Context, scope wsAffinityScope, entry wsAffinityEntry, ttl time.Duration) error
-	Delete(ctx context.Context, scope wsAffinityScope) error
-}
-
 type dbWSAffinityStore struct {
-	hot cache.Cache[string, wsAffinityEntry]
+	hot sync.Map // string -> wsAffinityEntry
 }
 
-func newDBWSAffinityStore() wsAffinityStore {
-	return &dbWSAffinityStore{hot: cache.New[string, wsAffinityEntry](wsAffinityCacheShards)}
+var defaultWSAffinityStore dbWSAffinityStore
+
+func getWSAffinityStore() *dbWSAffinityStore {
+	return &defaultWSAffinityStore
 }
 
-var defaultWSAffinityStore wsAffinityStore = newDBWSAffinityStore()
-
-func getWSAffinityStore() wsAffinityStore {
-	if defaultWSAffinityStore == nil {
-		defaultWSAffinityStore = newDBWSAffinityStore()
-	}
-	return defaultWSAffinityStore
+func (s *dbWSAffinityStore) pruneExpired(now time.Time) {
+	s.hot.Range(func(key, value any) bool {
+		entry := value.(wsAffinityEntry)
+		if !entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt) {
+			s.hot.CompareAndDelete(key, entry)
+		}
+		return true
+	})
 }
 
 func (s *dbWSAffinityStore) Get(ctx context.Context, scope wsAffinityScope) (*wsAffinityEntry, bool) {
@@ -62,14 +56,12 @@ func (s *dbWSAffinityStore) Get(ctx context.Context, scope wsAffinityScope) (*ws
 		return nil, false
 	}
 	now := time.Now()
-	if s != nil && s.hot != nil {
-		if entry, found := s.hot.Get(key); found {
-			if entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt) {
-				cloned := entry
-				return &cloned, true
-			}
-			s.hot.Del(key)
+	if cached, found := s.hot.Load(key); found {
+		entry := cached.(wsAffinityEntry)
+		if entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt) {
+			return &entry, true
 		}
+		s.hot.CompareAndDelete(key, entry)
 	}
 
 	dbConn := db.GetDB()
@@ -85,8 +77,8 @@ func (s *dbWSAffinityStore) Get(ctx context.Context, scope wsAffinityScope) (*ws
 		First(&record).Error; err != nil {
 		return nil, false
 	}
-	if !record.ExpiresAt.IsZero() && now.After(record.ExpiresAt) {
-		_ = dbConn.WithContext(ctx).Delete(&record).Error
+	if !record.ExpiresAt.IsZero() && !now.Before(record.ExpiresAt) {
+		_ = dbConn.WithContext(ctx).Where("expires_at <= ?", now).Delete(&record).Error
 		return nil, false
 	}
 	entry := wsAffinityEntry{
@@ -95,9 +87,8 @@ func (s *dbWSAffinityStore) Get(ctx context.Context, scope wsAffinityScope) (*ws
 		UpstreamModel: strings.TrimSpace(record.UpstreamModel),
 		ExpiresAt:     record.ExpiresAt,
 	}
-	if s != nil && s.hot != nil {
-		s.hot.Set(key, entry)
-	}
+	cached, _ := s.hot.LoadOrStore(key, entry)
+	entry = cached.(wsAffinityEntry)
 	return &entry, true
 }
 
@@ -112,9 +103,7 @@ func (s *dbWSAffinityStore) Set(ctx context.Context, scope wsAffinityScope, entr
 	expiresAt := time.Now().Add(ttl)
 	entry.ExpiresAt = expiresAt
 	entry.UpstreamModel = strings.TrimSpace(entry.UpstreamModel)
-	if s != nil && s.hot != nil {
-		s.hot.Set(key, entry)
-	}
+	s.hot.Store(key, entry)
 
 	dbConn := db.GetDB()
 	if dbConn == nil {
@@ -149,9 +138,7 @@ func (s *dbWSAffinityStore) Delete(ctx context.Context, scope wsAffinityScope) e
 	if !ok {
 		return nil
 	}
-	if s != nil && s.hot != nil {
-		s.hot.Del(key)
-	}
+	s.hot.Delete(key)
 	dbConn := db.GetDB()
 	if dbConn == nil {
 		return nil
@@ -180,23 +167,6 @@ func hashWSResponseID(responseID string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func wsAffinityTTL(groupSessionKeepTimeSec int) time.Duration {
-	if groupSessionKeepTimeSec <= 0 {
-		return wsAffinityMaxTTL
-	}
-	ttl := time.Duration(groupSessionKeepTimeSec) * time.Second
-	if ttl <= 0 || ttl > wsAffinityMaxTTL {
-		return wsAffinityMaxTTL
-	}
-	return ttl
-}
-
 func resetWSAffinityStoreForTest() {
-	defaultWSAffinityStore = newDBWSAffinityStore()
+	defaultWSAffinityStore.hot.Clear()
 }
-
-func setWSAffinityStoreForTest(store wsAffinityStore) {
-	defaultWSAffinityStore = store
-}
-
-var _ wsAffinityStore = (*dbWSAffinityStore)(nil)

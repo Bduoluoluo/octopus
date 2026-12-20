@@ -7,33 +7,18 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/xuanli27/octopus/internal/utils/log"
 	"github.com/coder/websocket"
 )
 
 // wsUpstreamReader reads events from an upstream WebSocket connection.
 type wsUpstreamReader struct {
 	conn       *websocket.Conn
-	pc         *pooledConn
-	channelID  int
-	keyID      int
-	closed     bool
 	done       bool // true after a terminal event has been returned
 	statusCode int
 }
 
-func newWSUpstreamReader(pc *pooledConn, channelID, keyID int) *wsUpstreamReader {
-	return &wsUpstreamReader{
-		conn:       pc.conn,
-		pc:         pc,
-		channelID:  channelID,
-		keyID:      keyID,
-		statusCode: 200,
-	}
-}
-
 func (r *wsUpstreamReader) ReadEvent(ctx context.Context) ([]byte, error) {
-	if r.closed || r.done {
+	if r.done {
 		return nil, io.EOF
 	}
 
@@ -109,36 +94,11 @@ func (r *wsUpstreamReader) ReadEvent(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
-func (r *wsUpstreamReader) StatusCode() int {
+// FailureStatus is read after the stream reader has stopped. A successful
+// WebSocket upgrade does not make a failed stream an HTTP 200 response.
+func (r *wsUpstreamReader) FailureStatus() int {
+	if r.statusCode < 400 {
+		return http.StatusBadGateway
+	}
 	return r.statusCode
-}
-
-func (r *wsUpstreamReader) Headers() http.Header {
-	return http.Header{
-		"Content-Type": []string{"text/event-stream"},
-	}
-}
-
-func (r *wsUpstreamReader) Body() io.ReadCloser {
-	return nil // WS doesn't have a body
-}
-
-func (r *wsUpstreamReader) Close() error {
-	if r.closed {
-		return nil
-	}
-	r.closed = true
-	// Return connection to pool (don't close it)
-	wsUpstreamPool.Put(r.pc)
-	log.Debugf("upstream WS connection returned to pool (channel=%d, key=%d)", r.channelID, r.keyID)
-	return nil
-}
-
-// CloseWithError closes the reader and removes the connection from pool.
-func (r *wsUpstreamReader) CloseWithError() {
-	if r.closed {
-		return
-	}
-	r.closed = true
-	wsUpstreamPool.RemoveConn(r.pc)
 }

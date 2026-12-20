@@ -3,7 +3,6 @@ package balancer
 import (
 	"math/rand"
 	"sort"
-	"sync"
 	"sync/atomic"
 
 	"github.com/xuanli27/octopus/internal/model"
@@ -87,8 +86,8 @@ func (b *Weighted) Candidates(items []model.GroupItem) []model.GroupItem {
 
 	// 构建加权随机排序
 	type weightedItem struct {
-		item   model.GroupItem
-		score  float64
+		item  model.GroupItem
+		score float64
 	}
 
 	totalWeight := 0
@@ -136,7 +135,7 @@ func sortByPriority(items []model.GroupItem) []model.GroupItem {
 
 // Reset clears in-memory balancer state for tests.
 func Reset() {
-	roundRobinCounter = 0
-	globalBreaker = sync.Map{}
-	globalSession = sync.Map{}
+	atomic.StoreUint64(&roundRobinCounter, 0)
+	globalBreaker.Clear()
+	globalSession.Clear()
 }

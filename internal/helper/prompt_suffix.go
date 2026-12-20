@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/outbound"
 )
 
@@ -16,7 +16,7 @@ func ApplyPromptSuffix(request *http.Request, channelType outbound.OutboundType,
 		return nil
 	}
 
-	body, err := io.ReadAll(request.Body)
+	body, err := shared.ReadBody(request.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read request body: %w", err)
 	}
@@ -24,11 +24,7 @@ func ApplyPromptSuffix(request *http.Request, channelType outbound.OutboundType,
 	if err != nil {
 		modified = body
 	}
-	request.Body = io.NopCloser(bytes.NewReader(modified))
-	request.ContentLength = int64(len(modified))
-	request.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(modified)), nil
-	}
+	shared.SetRequestBody(request, modified)
 	return err
 }
 

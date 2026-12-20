@@ -105,7 +105,7 @@ func TestHTTPReplayIntegration(t *testing.T) {
 	}
 
 	// Verify sticky routing
-	stickyEntry := responsesReplayStateToSticky(loadedState)
+	stickyEntry := wsConversationStateToSticky(loadedState)
 	if stickyEntry == nil {
 		t.Fatal("expected sticky entry for replay state")
 	}

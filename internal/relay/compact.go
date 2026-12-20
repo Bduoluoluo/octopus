@@ -1,9 +1,9 @@
 package relay
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +16,7 @@ import (
 	dbmodel "github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
 	"github.com/xuanli27/octopus/internal/outlierwindow"
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/relay/balancer"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
@@ -34,9 +35,8 @@ type responsesCompactResponse struct {
 	ID        string                         `json:"id"`
 	Object    string                         `json:"object"`
 	CreatedAt int64                          `json:"created_at"`
-	Output    []openaiOutbound.ResponsesItem `json:"output"`
+	Output    []json.RawMessage              `json:"output"`
 	Usage     *openaiOutbound.ResponsesUsage `json:"usage,omitempty"`
-	Error     *transformerModel.ErrorDetail  `json:"error,omitempty"`
 }
 
 // HandleResponsesCompact proxies OpenAI-compatible /responses/compact requests upstream.
@@ -90,15 +90,9 @@ func HandleResponsesCompact(c *gin.Context) {
 	var lastRetryAfter time.Duration
 	retryChannels := make(map[int]bool)
 
-	maxSameChannelRetries := 1
-	if group.RetryEnabled {
-		maxSameChannelRetries = group.MaxRetries
-		if maxSameChannelRetries <= 0 {
-			maxSameChannelRetries = 3
-		}
-	}
+	maxRounds := retryRounds(&group)
 
-	for round := 0; round < maxSameChannelRetries; round++ {
+	for round := 0; round < maxRounds; round++ {
 		if round > 0 {
 			iter.Reset()
 		}
@@ -131,48 +125,21 @@ func HandleResponsesCompact(c *gin.Context) {
 				continue
 			}
 
-			selectOpts := dbmodel.ChannelKeySelectOptions{
-				ExcludeKeyIDs:  make(map[int]struct{}),
-				PreferredKeyID: iter.StickyKeyID(),
-			}
-			var usedKey dbmodel.ChannelKey
-			for {
-				usedKey = channel.GetChannelKey(selectOpts)
-				if usedKey.ChannelKey == "" {
-					break
-				}
-				if !iter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name) {
-					break
-				}
-				selectOpts.ExcludeKeyIDs[usedKey.ID] = struct{}{}
-				usedKey = dbmodel.ChannelKey{}
-			}
+			usedKey := iter.SelectChannelKey(channel)
 			if usedKey.ChannelKey == "" {
-				if len(selectOpts.ExcludeKeyIDs) == 0 {
-					iter.Skip(channel.ID, 0, channel.Name, "no available key")
-				}
 				continue
 			}
 
-			var attemptErr error
-			var statusCode int
-			var retryAfter time.Duration
-			var success bool
-			statusCode, retryAfter, attemptErr = forwardResponsesCompact(c, metrics, iter, channel, usedKey, body)
-			if attemptErr == nil {
-				success = true
-			}
-			if success || !isRetryableStatus(statusCode) {
-				retryChannels[channel.ID] = false
-			} else {
-				retryChannels[channel.ID] = true
+			statusCode, retryAfter, attemptErr := forwardResponsesCompact(c, metrics, iter, channel, usedKey, body)
+			if round+1 < maxRounds {
+				retryChannels[channel.ID] = attemptErr != nil && isRetryableStatus(statusCode)
 			}
 
 			usedKey.StatusCode = statusCode
 			usedKey.LastUseTimeStamp = time.Now().Unix()
-			op.ChannelKeyUpdate(usedKey)
+			op.ChannelKeyRecordUsage(usedKey, metrics.Stats.InputCost+metrics.Stats.OutputCost)
 
-			if success {
+			if attemptErr == nil {
 				op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestSuccess: 1})
 				balancer.RecordSuccess(channel.ID, usedKey.ID, requestModel)
 				balancer.SetSticky(apiKeyID, requestModel, channel.ID, usedKey.ID)
@@ -211,16 +178,12 @@ func HandleResponsesCompact(c *gin.Context) {
 }
 
 func supportsResponsesCompact(channelType outbound.OutboundType) bool {
-	switch channelType {
-	case outbound.OutboundTypeOpenAIResponse:
-		return true
-	default:
-		return false
-	}
+	return channelType == outbound.OutboundTypeOpenAIResponse
 }
 
 func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balancer.Iterator, channel *dbmodel.Channel, usedKey dbmodel.ChannelKey, requestBody []byte) (int, time.Duration, error) {
 	metrics.responseModelTrace = responseModelTrace{}
+	metrics.TransportInputTokens, metrics.transportCount = nil, nil
 	span := iter.StartAttempt(channel.ID, usedKey.ID, channel.Name)
 	request, err := buildResponsesCompactRequest(c.Request.Context(), channel, usedKey.ChannelKey, requestBody)
 	if err != nil {
@@ -238,7 +201,7 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		span.End(dbmodel.AttemptFailed, 0, readErr.Error())
 		return 0, 0, fmt.Errorf("failed to read compact request body: %w", readErr)
 	}
-	metrics.SetTransportRequestPayload(transportBody, metrics.RequestModel)
+	metrics.startTransportCount(transportBody, metrics.RequestModel)
 	copyProxyHeaders(c.Request.Header, channel, request.Header)
 
 	response, err := sendCompactRequest(channel, request)
@@ -250,8 +213,8 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 
 	body, readErr := io.ReadAll(response.Body)
 	if readErr != nil {
-		span.End(dbmodel.AttemptFailed, response.StatusCode, readErr.Error())
-		return response.StatusCode, 0, fmt.Errorf("failed to read compact response body: %w", readErr)
+		span.End(dbmodel.AttemptFailed, http.StatusBadGateway, readErr.Error())
+		return http.StatusBadGateway, 0, fmt.Errorf("failed to read compact response body: %w", readErr)
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -261,20 +224,32 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		return statusCode, retryAfter, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
 	}
 
+	body = newCacheRatioOverride(channel).rewriteJSON(body)
+	var compactResp responsesCompactResponse
+	if err = upstreamPayloadError(body, ""); err == nil {
+		err = json.Unmarshal(body, &compactResp)
+		if err == nil && compactResp.ID == "" && compactResp.Object == "" && len(compactResp.Output) == 0 {
+			err = ErrEmptyUpstreamResponse
+		}
+	}
+	if err != nil {
+		status := http.StatusBadGateway
+		var upstreamErr *transformerModel.ResponseError
+		if errors.As(err, &upstreamErr) {
+			status = upstreamErr.StatusCode
+		}
+		span.End(dbmodel.AttemptFailed, status, err.Error())
+		return status, parseRetryAfter(response.Header.Get("Retry-After")), err
+	}
+
 	copyProxyResponseHeaders(c.Writer.Header(), response.Header)
 	contentType := response.Header.Get("Content-Type")
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "application/json"
 	}
-	body = newCacheRatioOverride(channel).rewriteJSON(body)
-	mapResponseModelJSON(body, "", metrics.observe)
 	c.Writer.Header().Del("Content-Length")
-	c.Data(response.StatusCode, contentType, mapResponseModelJSON(body, metrics.RequestModel, nil))
-
-	var compactResp responsesCompactResponse
-	if err := json.Unmarshal(body, &compactResp); err == nil {
-		metrics.SetInternalResponse(compactResponseToInternalResponse(&compactResp), metrics.RequestModel)
-	}
+	c.Data(response.StatusCode, contentType, mapResponseModelJSON(body, metrics.RequestModel, metrics.observe))
+	metrics.SetInternalResponse(compactResponseToInternalResponse(&compactResp), metrics.RequestModel)
 
 	span.End(dbmodel.AttemptSuccess, response.StatusCode, "")
 	return response.StatusCode, 0, nil
@@ -287,11 +262,10 @@ func buildResponsesCompactRequest(ctx context.Context, channel *dbmodel.Channel,
 	}
 	parsedURL.Path = parsedURL.Path + "/responses/compact"
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsedURL.String(), bytes.NewReader(requestBody))
+	req, err := shared.NewJSONRequest(ctx, parsedURL.String(), requestBody)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	return req, nil

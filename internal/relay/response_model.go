@@ -25,7 +25,15 @@ func (trace *responseModelTrace) observe(name string) {
 	}
 }
 
+// Most text deltas contain no model. Escaped JSON keys still take the full path.
+func mayContainResponseModel(data []byte) bool {
+	return bytes.Contains(data, []byte(`"model"`)) || bytes.Contains(data, []byte(`"modelVersion"`)) || bytes.Contains(data, []byte(`\u`))
+}
+
 func mapResponseModelJSON(data []byte, downstreamModel string, observe func(string)) []byte {
+	if !mayContainResponseModel(data) {
+		return data
+	}
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(data, &payload) != nil || payload == nil {
 		return data
@@ -35,7 +43,7 @@ func mapResponseModelJSON(data []byte, downstreamModel string, observe func(stri
 		updated := false
 		for _, field := range []string{"model", "modelVersion"} {
 			var name string
-			if json.Unmarshal(object[field], &name) != nil {
+			if len(object[field]) == 0 || json.Unmarshal(object[field], &name) != nil {
 				continue
 			}
 			if observe != nil {
@@ -72,6 +80,9 @@ func mapResponseModelJSON(data []byte, downstreamModel string, observe func(stri
 }
 
 func mapResponseModelSSE(data []byte, downstreamModel string, observe func(string)) []byte {
+	if !mayContainResponseModel(data) {
+		return data
+	}
 	normalized := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
 	frames := strings.Split(normalized, "\n\n")
 	changed := false

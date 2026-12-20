@@ -3,10 +3,51 @@ package model
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 func streamIndex(value int) *int { return &value }
+
+func TestStreamTextSnapshotDoesNotAffectLaterDeltas(t *testing.T) {
+	var aggregate StreamAggregator
+	event := StreamEvent{
+		Kind: StreamEventKindTextDelta, Index: 2, ID: "original", Model: "model",
+		ContentIndex: streamIndex(0), OutputIndex: streamIndex(1), ItemID: "item",
+		Delta:              &StreamDelta{Text: "初"},
+		ProviderExtensions: &ProviderExtensions{OpenAIResponses: &ProtocolExtension{Fields: ProtocolFields{"stream_frame": json.RawMessage(`{"id":1}`)}}},
+	}
+	aggregate.AddEvents([]StreamEvent{event})
+	aggregate.AddEvents([]StreamEvent{event})
+	first := aggregate.Response()
+	if got := *first.Choices[0].Message.Content.Content; got != "初初" {
+		t.Fatalf("partial text=%q", got)
+	}
+	*first.Choices[0].Message.Content.Content = "edited"
+	first.ProviderExtensions.OpenAIResponses.Fields["stream_frame"][0] = '!'
+	if event.Delta.Text != "初" || event.ProviderExtensions.OpenAIResponses.Fields["stream_frame"][0] != '{' {
+		t.Fatal("aggregation modified its input")
+	}
+	event.ID = "latest"
+	event.Delta = &StreamDelta{Text: "后"}
+	event.ProviderExtensions.OpenAIResponses.Fields["stream_frame"] = json.RawMessage(`{"id":2}`)
+	for range 256 {
+		aggregate.AddEvents([]StreamEvent{event})
+	}
+	if len(aggregate.events) != 1 {
+		t.Fatalf("stored %d separate records for a contiguous run", len(aggregate.events))
+	}
+	result := aggregate.BuildAndReset()
+	if result.ID != "latest" || result.Model != "model" || result.Choices[0].Index != 2 || string(result.ProviderExtensions.OpenAIResponses.Fields["stream_frame"]) != `{"id":2}` {
+		t.Fatal("lost metadata from the most recent frame")
+	}
+	if got := *result.Choices[0].Message.Content.Content; got != "初初"+strings.Repeat("后", 256) {
+		t.Fatalf("final text=%q", got)
+	}
+	if aggregate.Response() != nil {
+		t.Fatal("finished stream is still retained")
+	}
+}
 
 func TestStreamEventBatchRetainsAudioMetadataAndRefusal(t *testing.T) {
 	events := []StreamEvent{
@@ -72,6 +113,16 @@ func TestStreamAggregateExplicitEmptySnapshotClearsNativeItems(t *testing.T) {
 	response := aggregate.Response()
 	if string(response.RawResponsesOutputItems) != "[]" || len(response.ProviderExtensions.OpenAIResponses.Items) != 0 {
 		t.Fatalf("empty snapshot lost: %#v", response)
+	}
+}
+
+func TestFinalSnapshotUsesLastItemAndPreservesOrder(t *testing.T) {
+	var aggregate StreamAggregator
+	aggregate.Add(&InternalLLMResponse{RawResponsesOutputItems: json.RawMessage(
+		`[{"id":"a","value":"old"},{"id":"b"},{"type":"opaque"},{"id":"a","value":"new"}]`)})
+	response := aggregate.BuildAndReset()
+	if got := string(response.RawResponsesOutputItems); got != `[{"id":"b"},{"type":"opaque"},{"id":"a","value":"new"}]` {
+		t.Fatalf("unexpected output snapshot %s", got)
 	}
 }
 

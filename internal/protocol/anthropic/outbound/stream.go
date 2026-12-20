@@ -12,10 +12,9 @@ import (
 )
 
 type streamBlock struct {
-	kind      string
-	tool      *model.ToolCall
-	arguments string
-	stopped   bool
+	kind    string
+	tool    *model.ToolCall
+	stopped bool
 }
 
 func (o *MessageOutbound) TransformStreamFrame(ctx context.Context, frame model.StreamFrame) ([]model.StreamEvent, error) {
@@ -69,7 +68,6 @@ func (o *MessageOutbound) transformFrame(ctx context.Context, frame model.Stream
 	}
 	if !o.initialized {
 		o.blocks = make(map[int]*streamBlock)
-		o.toolCalls = make(map[int]*model.ToolCall)
 		o.toolIndex = -1
 		o.initialized = true
 	}
@@ -137,10 +135,8 @@ func (o *MessageOutbound) transformFrame(ctx context.Context, frame model.Stream
 			}
 			if len(block.Input) > 0 && !bytes.Equal(bytes.TrimSpace(block.Input), []byte("{}")) {
 				tool.Function.Arguments = string(block.Input)
-				state.arguments = tool.Function.Arguments
 			}
 			state.tool = tool
-			o.toolCalls[index] = tool
 			appendEvent(model.StreamEvent{Kind: model.StreamEventKindToolCallStart, ToolCall: tool, NativeItem: native})
 		} else {
 			appendEvent(model.StreamEvent{Kind: model.StreamEventKindContentBlockStart, ContentBlock: &model.StreamContentBlock{Type: block.Type, Data: block.Data}, NativeItem: native})
@@ -195,7 +191,6 @@ func (o *MessageOutbound) transformFrame(ctx context.Context, frame model.Stream
 				break
 			}
 			arguments := *event.Delta.PartialJSON
-			state.arguments += arguments
 			tool := *state.tool
 			tool.Function = model.FunctionCall{Arguments: arguments}
 			appendEvent(model.StreamEvent{Kind: model.StreamEventKindToolCallDelta, ToolCall: &tool, Delta: &model.StreamDelta{Arguments: arguments}})
@@ -268,7 +263,6 @@ func (o *MessageOutbound) EndStream(ctx context.Context) ([]model.StreamEvent, e
 func (o *MessageOutbound) CloseStream() error {
 	o.closed = true
 	o.blocks = nil
-	o.toolCalls = nil
 	o.wireUsage = nil
 	return nil
 }

@@ -73,7 +73,7 @@ func (ra *relayAttempt) forwardViaWSPassthrough(ctx context.Context) (int, error
 		wsUpstreamPool.Put(pc)
 		return -1, nil
 	}
-	ra.metrics.SetTransportRequestPayload(payload, ra.internalRequest.Model)
+	ra.metrics.startTransportCount(payload, ra.internalRequest.Model)
 	if err := wsUpstreamPool.SendRaw(ctx, pc, payload); err != nil {
 		log.Warnf("upstream WS passthrough send failed for channel %s: %v", ra.channel.Name, err)
 		wsUpstreamPool.RemoveConn(pc)
@@ -208,7 +208,7 @@ func (ra *relayAttempt) handleWSPassthroughStream(ctx context.Context, pc *poole
 		if err != nil {
 			closeStatus := websocket.CloseStatus(err)
 			if closeStatus == websocket.StatusNormalClosure || closeStatus == websocket.StatusGoingAway {
-				_, endErr := ra.endProtocolStream(readCtx)
+				_, endErr := ra.finishProtocolStream(readCtx, true)
 				if firstEvent {
 					return stats, errors.Join(fmt.Errorf("ws stream ended before first event"), endErr)
 				}
@@ -220,9 +220,9 @@ func (ra *relayAttempt) handleWSPassthroughStream(ctx context.Context, pc *poole
 			continue
 		}
 		data = cacheRatio.rewriteJSON(data)
-		ra.observeResponseModel(data)
-		observeWSPassthroughEvent(stats, data)
+		terminal := observeWSPassthroughEvent(stats, data)
 		if stats.Error != nil {
+			ra.observeResponseModel(data)
 			if !dropDownstream {
 				out := ra.rewriteWSPassthroughDownstreamModel(data)
 				if writeErr := writeWSPassthroughDownstream(ctx, writer, out); writeErr != nil {
@@ -233,30 +233,26 @@ func (ra *relayAttempt) handleWSPassthroughStream(ctx context.Context, pc *poole
 			}
 			return stats, stats.Error
 		}
-		if _, err := ra.transformStreamData(readCtx, string(data)); err != nil {
+		if _, err := ra.transformStreamFrame(readCtx, transformerModel.StreamFrame{Data: data}, true); err != nil {
 			return stats, err
 		}
 		if !dropDownstream {
 			out := ra.rewriteWSPassthroughDownstreamModel(data)
 			if writeErr := writeWSPassthroughDownstream(ctx, writer, out); writeErr != nil {
-				if isClientCancellation(ctx, writeErr) || isUpstreamWSConnectionBroken(writeErr) {
-					log.Debugf("ws passthrough downstream write failed; draining upstream (channel=%d, key=%d): %v", ra.channel.ID, ra.usedKey.ID, writeErr)
-					dropDownstream = true
-					ra.streamPayloadWritten.Store(true)
-					if readCtx == ctx && isClientCancellation(ctx, writeErr) {
-						drainCtx, drainCancel := context.WithTimeout(context.Background(), wsPassthroughDrainTimeout)
-						defer drainCancel()
-						readCtx = drainCtx
-					}
-					continue
+				if !isClientCancellation(ctx, writeErr) && !isUpstreamWSConnectionBroken(writeErr) {
+					return stats, writeErr
 				}
-				return stats, writeErr
+				log.Debugf("ws passthrough downstream write failed; draining upstream (channel=%d, key=%d): %v", ra.channel.ID, ra.usedKey.ID, writeErr)
+				dropDownstream = true
+				drainCtx, drainCancel := context.WithTimeout(context.Background(), wsPassthroughDrainTimeout)
+				defer drainCancel()
+				readCtx = drainCtx
 			}
 			ra.streamPayloadWritten.Store(true)
 		}
 		firstEvent = false
-		if isWSPassthroughTerminal(data) {
-			_, endErr := ra.endProtocolStream(readCtx)
+		if terminal {
+			_, endErr := ra.finishProtocolStream(readCtx, true)
 			return stats, endErr
 		}
 	}
@@ -283,15 +279,15 @@ func (ra *relayAttempt) rewriteWSPassthroughDownstreamModel(data []byte) []byte 
 	return mapResponseModelJSON(data, ra.requestModel, nil)
 }
 
-func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) {
+func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 	if stats == nil || len(data) == 0 {
-		return
+		return false
 	}
 	var event struct {
-		Type   string `json:"type"`
-		ID     string `json:"id"`
-		Model  string `json:"model"`
-		Status int    `json:"status"`
+		Type   string          `json:"type"`
+		ID     string          `json:"id"`
+		Model  string          `json:"model"`
+		Status json.RawMessage `json:"status"`
 		Error  *struct {
 			Code    any    `json:"code"`
 			Type    string `json:"type"`
@@ -312,7 +308,11 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) {
 		Usage *responsesUsageEvent `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
-		return
+		return false
+	}
+	var status int
+	if len(event.Status) > 0 {
+		_ = json.Unmarshal(event.Status, &status)
 	}
 	if event.ID != "" {
 		stats.ResponseID = event.ID
@@ -324,7 +324,7 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) {
 		stats.Usage = event.Usage.toInternal()
 	}
 	if event.Error != nil && (event.Error.Message != "" || event.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Error.Code) != "") {
-		stats.Error = &wsUpstreamEventError{Status: event.Status, Code: normalizeWSUpstreamErrorCode(event.Error.Code), Type: event.Error.Type, Message: event.Error.Message}
+		stats.Error = &wsUpstreamEventError{Status: status, Code: normalizeWSUpstreamErrorCode(event.Error.Code), Type: event.Error.Type, Message: event.Error.Message}
 	}
 	if event.Response != nil {
 		if event.Response.ID != "" {
@@ -334,19 +334,23 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) {
 			stats.Model = event.Response.Model
 		}
 		if len(event.Response.Output) > 0 && !bytes.Equal(bytes.TrimSpace(event.Response.Output), []byte("null")) {
-			stats.RawOutput = append(json.RawMessage(nil), event.Response.Output...)
+			stats.RawOutput = event.Response.Output
 		}
 		if event.Response.Usage != nil {
 			stats.Usage = event.Response.Usage.toInternal()
 		}
 		if event.Response.Error != nil && (event.Response.Error.Message != "" || event.Response.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Response.Error.Code) != "") {
-			status := event.Status
 			if status == 0 {
 				status = http.StatusBadGateway
 			}
 			stats.Error = &wsUpstreamEventError{Status: status, Code: normalizeWSUpstreamErrorCode(event.Response.Error.Code), Type: event.Response.Error.Type, Message: event.Response.Error.Message}
 		}
+		switch event.Response.Status {
+		case "completed", "failed", "incomplete", "cancelled", "canceled":
+			return true
+		}
 	}
+	return isWSStreamTerminalEvent(event.Type)
 }
 
 func normalizeWSUpstreamErrorCode(code any) string {
@@ -389,28 +393,6 @@ func (u *responsesUsageEvent) toInternal() *transformerModel.Usage {
 		usage.CompletionTokensDetails = &transformerModel.CompletionTokensDetails{ReasoningTokens: u.OutputTokenDetails.ReasoningTokens}
 	}
 	return usage
-}
-
-func isWSPassthroughTerminal(data []byte) bool {
-	var event struct {
-		Type     string `json:"type"`
-		Response *struct {
-			Status string `json:"status"`
-		} `json:"response"`
-	}
-	if err := json.Unmarshal(data, &event); err != nil {
-		return false
-	}
-	if isWSStreamTerminalEvent(event.Type) {
-		return true
-	}
-	if event.Response != nil {
-		switch event.Response.Status {
-		case "completed", "failed", "incomplete", "cancelled", "canceled":
-			return true
-		}
-	}
-	return false
 }
 
 func (ra *relayAttempt) applyWSPassthroughStats(stats *wsPassthroughStats) {

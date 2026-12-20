@@ -186,6 +186,22 @@ func StreamEventsFromInternalResponse(response *InternalLLMResponse) []StreamEve
 	return events
 }
 
+func (event *StreamEvent) responseMetadata() InternalLLMResponse {
+	response := InternalLLMResponse{
+		ID: event.ID, Model: event.Model, Created: event.Created,
+		SystemFingerprint:  event.SystemFingerprint,
+		ServiceTier:        event.ServiceTier,
+		Status:             event.Status,
+		IncompleteDetails:  event.IncompleteDetails,
+		ProviderExtensions: event.ProviderExtensions,
+		Usage:              event.Usage,
+	}
+	if event.ProviderExtensions != nil && event.ProviderExtensions.OpenAI != nil {
+		response.RawResponsesOutputItems = event.ProviderExtensions.OpenAI.RawResponseItems
+	}
+	return response
+}
+
 func InternalResponseFromStreamEvents(events []StreamEvent) *InternalLLMResponse {
 	if len(events) == 0 {
 		return nil
@@ -199,36 +215,8 @@ func InternalResponseFromStreamEvents(events []StreamEvent) *InternalLLMResponse
 			}
 			continue
 		}
-		if event.Created != 0 {
-			response.Created = event.Created
-		}
-		if event.SystemFingerprint != "" {
-			response.SystemFingerprint = event.SystemFingerprint
-		}
-		if event.ServiceTier != "" {
-			response.ServiceTier = event.ServiceTier
-		}
-		if event.Status != "" {
-			response.Status = event.Status
-		}
-		if event.IncompleteDetails != nil {
-			response.IncompleteDetails = cloneRawMessage(event.IncompleteDetails)
-		}
-		if event.ProviderExtensions != nil {
-			response.ProviderExtensions = mergeStreamExtensions(response.ProviderExtensions, event.ProviderExtensions)
-		}
-		if event.ID != "" {
-			response.ID = event.ID
-		}
-		if event.Model != "" {
-			response.Model = event.Model
-		}
-		if event.Usage != nil {
-			response.Usage = event.Usage
-		}
-		if event.ProviderExtensions != nil && event.ProviderExtensions.OpenAI != nil && len(event.ProviderExtensions.OpenAI.RawResponseItems) > 0 {
-			response.RawResponsesOutputItems = event.ProviderExtensions.OpenAI.RawResponseItems
-		}
+		metadata := event.responseMetadata()
+		response.mergeStreamMetadata(&metadata)
 		if event.Kind == StreamEventKindUsageDelta || event.Kind == StreamEventKindMetadata || event.Kind == StreamEventKindNativeItem {
 			continue
 		}
@@ -246,9 +234,9 @@ func InternalResponseFromStreamEvents(events []StreamEvent) *InternalLLMResponse
 			if event.ChoiceExtensions != nil {
 				choice.ProviderExtensions = mergeStreamExtensions(choice.ProviderExtensions, event.ChoiceExtensions)
 			}
-			merged := Choice{Message: choice.Delta, Logprobs: choice.Logprobs}
-			mergeChoiceDelta(&merged, Choice{Delta: event.Message, Logprobs: event.Logprobs})
-			choice.Delta, choice.Logprobs = merged.Message, merged.Logprobs
+			merged := aggregatedChoice{choice: Choice{Message: choice.Delta, Logprobs: choice.Logprobs}}
+			merged.merge(Choice{Delta: event.Message, Logprobs: event.Logprobs})
+			choice.Delta, choice.Logprobs = merged.choice.Message, merged.choice.Logprobs
 		case StreamEventKindMessageStart:
 			choice.Delta.Role = event.Role
 		case StreamEventKindContentBlockStart:

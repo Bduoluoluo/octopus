@@ -37,7 +37,7 @@ func (decoder *StreamDecoder) Push(ctx context.Context, frame model.StreamFrame)
 	if len(data) == 0 {
 		return nil, nil
 	}
-	response, err := DecodeResponse(data)
+	response, err := decodeResponseBody(data)
 	if err != nil {
 		return nil, fmt.Errorf("decode Chat stream: %w", err)
 	}
@@ -201,6 +201,9 @@ func parseStreamError(frame model.StreamFrame) error {
 }
 
 func rawString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
 	var value string
 	if json.Unmarshal(raw, &value) != nil {
 		return ""
@@ -238,7 +241,7 @@ func (encoder *StreamEncoder) Push(ctx context.Context, events []model.StreamEve
 		return nil, err
 	}
 	var output bytes.Buffer
-	var pending []model.StreamEvent
+	pending := make([]model.StreamEvent, 0, len(events))
 	flush := func() error {
 		if len(pending) == 0 {
 			return nil

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/url"
@@ -11,15 +12,14 @@ import (
 )
 
 type wsConversationState struct {
-	DownstreamSessionID string
-	RequestModel        string
-	ChannelID           int
-	ChannelKeyID        int
-	LastResponseID      string
-	ReplayWindowItems   json.RawMessage
-	Transcript          []transformerModel.Message
-	ReplayAliases       []string
-	ReplayPending       bool
+	RequestModel      string
+	ChannelID         int
+	ChannelKeyID      int
+	LastResponseID    string
+	ReplayWindowItems json.RawMessage
+	Transcript        []transformerModel.Message
+	ReplayAliases     []string
+	ReplayPending     bool
 }
 
 func (s *wsConversationState) MatchesRequestModel(requestModel string) bool {
@@ -212,15 +212,14 @@ func cloneWSConversationState(state *wsConversationState) *wsConversationState {
 		return nil
 	}
 	return &wsConversationState{
-		DownstreamSessionID: strings.TrimSpace(state.DownstreamSessionID),
-		RequestModel:        strings.TrimSpace(state.RequestModel),
-		ChannelID:           state.ChannelID,
-		ChannelKeyID:        state.ChannelKeyID,
-		LastResponseID:      strings.TrimSpace(state.LastResponseID),
-		ReplayWindowItems:   append(json.RawMessage(nil), state.ReplayWindowItems...),
-		Transcript:          cloneMessages(state.Transcript),
-		ReplayAliases:       append([]string(nil), state.ReplayAliases...),
-		ReplayPending:       state.ReplayPending,
+		RequestModel:      strings.TrimSpace(state.RequestModel),
+		ChannelID:         state.ChannelID,
+		ChannelKeyID:      state.ChannelKeyID,
+		LastResponseID:    strings.TrimSpace(state.LastResponseID),
+		ReplayWindowItems: append(json.RawMessage(nil), state.ReplayWindowItems...),
+		Transcript:        cloneMessages(state.Transcript),
+		ReplayAliases:     append([]string(nil), state.ReplayAliases...),
+		ReplayPending:     state.ReplayPending,
 	}
 }
 
@@ -396,7 +395,7 @@ func buildReplayRawInputItems(
 		return mergeRawJSONArray(replayWindowItems, currentItems)
 	}
 	if len(transcript) == 0 {
-		return append(json.RawMessage(nil), currentItems...), true
+		return currentItems, true
 	}
 	transcriptItems, err := openaiOutbound.MarshalResponsesInputItems(transcript)
 	if err != nil {
@@ -447,35 +446,34 @@ func buildNextReplayWindow(existing json.RawMessage, req *transformerModel.Inter
 	return mergeRawJSONArray(base, resp.RawResponsesOutputItems)
 }
 
+// Preserve raw provider-specific fields without allocating a separate copy
+// of every item in the complete conversation on every turn.
 func mergeRawJSONArray(parts ...json.RawMessage) (json.RawMessage, bool) {
-	mergedItems := make([]json.RawMessage, 0)
+	size := 2
 	for _, part := range parts {
-		if len(part) == 0 {
+		size += len(part)
+	}
+	merged := make(json.RawMessage, 1, size)
+	merged[0] = '['
+	for _, part := range parts {
+		part = bytes.TrimSpace(part)
+		if len(part) == 0 || bytes.Equal(part, []byte("null")) {
 			continue
 		}
-		decoded, err := decodeRawJSONArray(part)
-		if err != nil {
+		if part[0] != '[' || !json.Valid(part) {
 			return nil, false
 		}
-		mergedItems = append(mergedItems, decoded...)
+		items := bytes.TrimSpace(part[1 : len(part)-1])
+		if len(items) == 0 {
+			continue
+		}
+		if len(merged) > 1 {
+			merged = append(merged, ',')
+		}
+		merged = append(merged, items...)
 	}
-	if len(mergedItems) == 0 {
+	if len(merged) == 1 {
 		return nil, false
 	}
-	data, err := json.Marshal(mergedItems)
-	if err != nil {
-		return nil, false
-	}
-	return data, true
-}
-
-func decodeRawJSONArray(data json.RawMessage) ([]json.RawMessage, error) {
-	if len(data) == 0 {
-		return nil, nil
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return append(merged, ']'), true
 }

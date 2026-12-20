@@ -34,18 +34,18 @@ func TestBuildWSResponseCreateMessageNormalizesWSFields(t *testing.T) {
 	}
 }
 
-func TestInjectWSPreviousResponseIDDoesNotInjectImplicitContinuation(t *testing.T) {
+func TestRewriteWSPreviousResponseIDDoesNotInjectImplicitContinuation(t *testing.T) {
 	reqBody := map[string]json.RawMessage{
 		"model": json.RawMessage(`"gpt-4o"`),
 	}
 
-	injectWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached"})
+	rewriteWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached"})
 	if _, ok := reqBody["previous_response_id"]; ok {
 		t.Fatalf("expected implicit previous_response_id injection to stay disabled, got %#v", reqBody)
 	}
 
 	reqBody["previous_response_id"] = json.RawMessage(`"resp_explicit"`)
-	injectWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached_2"})
+	rewriteWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached_2"})
 	if got := string(reqBody["previous_response_id"]); got != `"resp_explicit"` {
 		t.Fatalf("expected explicit previous_response_id to be preserved, got %s", got)
 	}
@@ -247,7 +247,7 @@ func TestWSConversationStateShouldUseNativeContinuation(t *testing.T) {
 	}
 }
 
-func TestInjectWSPreviousResponseIDLeavesReplayPendingToolOutputsUntouched(t *testing.T) {
+func TestRewriteWSPreviousResponseIDLeavesReplayPendingToolOutputsUntouched(t *testing.T) {
 	reqBody := map[string]json.RawMessage{
 		"model": json.RawMessage(`"gpt-4o"`),
 		"input": json.RawMessage(`[
@@ -255,7 +255,7 @@ func TestInjectWSPreviousResponseIDLeavesReplayPendingToolOutputsUntouched(t *te
 		]`),
 	}
 
-	injectWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached", ReplayPending: true})
+	rewriteWSPreviousResponseID(reqBody, &wsConversationState{LastResponseID: "resp_cached", ReplayPending: true})
 	if _, ok := reqBody["previous_response_id"]; ok {
 		t.Fatalf("expected replay-pending tool output request to remain without injected previous_response_id")
 	}

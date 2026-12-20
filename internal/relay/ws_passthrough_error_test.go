@@ -36,6 +36,22 @@ func TestObserveWSPassthroughEventParsesResponseErrorEnvelope(t *testing.T) {
 	}
 }
 
+func TestObserveWSPassthroughTerminal(t *testing.T) {
+	stats := &wsPassthroughStats{}
+	if observeWSPassthroughEvent(stats, []byte(`{"type":"response.output_text.delta","delta":"response.done"}`)) {
+		t.Fatal("text delta was mistaken for a terminal event")
+	}
+	for _, data := range []string{
+		`{"type":"response.done"}`,
+		`{"type":"response.completed","status":"completed"}`,
+		`{"type":"response.updated","response":{"status":"incomplete"}}`,
+	} {
+		if !observeWSPassthroughEvent(stats, []byte(data)) {
+			t.Fatalf("missed terminal event %s", data)
+		}
+	}
+}
+
 func TestNormalizeWSUpstreamErrorCode(t *testing.T) {
 	var payload struct {
 		Code any `json:"code"`

@@ -2,15 +2,13 @@ package stream
 
 import (
 	"context"
+	"io"
 )
 
 // WSUpstreamReader abstracts WebSocket upstream reader interface.
 // This avoids circular dependency with internal/relay package.
 type WSUpstreamReader interface {
 	ReadEvent(ctx context.Context) ([]byte, error)
-	Close() error
-	CloseWithError()
-	StatusCode() int
 }
 
 // WSSource wraps a WebSocket upstream reader.
@@ -28,10 +26,11 @@ func (s *WSSource) ReadEvent(ctx context.Context) ([]byte, error) {
 	return s.reader.ReadEvent(ctx)
 }
 
-// Close releases the WebSocket connection.
+// A pooled connection belongs to the caller until stream validation ends.
+// Only readers that own their connection implement io.Closer.
 func (s *WSSource) Close() error {
-	if s.reader != nil {
-		s.reader.Close()
+	if closer, ok := s.reader.(io.Closer); ok {
+		return closer.Close()
 	}
 	return nil
 }

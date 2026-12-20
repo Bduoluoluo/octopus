@@ -57,9 +57,7 @@ type ResponseInbound struct {
 	reasoningBlockSignatures []string
 
 	// Tool call tracking
-	toolCalls           map[int]*model.ToolCall
-	toolCallItemStarted map[int]bool
-	toolCallOutputIndex map[int]int
+	toolCalls map[int]*streamToolCall
 
 	// Usage tracking
 	usage *model.Usage
@@ -74,6 +72,16 @@ type ResponseInbound struct {
 	streamAggregator model.StreamAggregator
 	// storedResponse stores the non-stream response
 	storedResponse *model.InternalLLMResponse
+}
+
+type streamToolCall struct {
+	itemID      string
+	callID      string
+	name        string
+	custom      bool
+	outputIndex int
+	arguments   strings.Builder
+	closed      bool
 }
 
 func (i *ResponseInbound) TransformRequest(ctx context.Context, body []byte) (*model.InternalLLMRequest, error) {
@@ -102,19 +110,24 @@ func (i *ResponseInbound) TransformRequest(ctx context.Context, body []byte) (*m
 	return request, nil
 }
 
-func (i *ResponseInbound) TransformResponse(ctx context.Context, response *model.InternalLLMResponse) ([]byte, error) {
+func (i *ResponseInbound) ObserveResponse(response *model.InternalLLMResponse) error {
 	if response == nil {
-		return nil, fmt.Errorf("response is nil")
+		return fmt.Errorf("response is nil")
 	}
 	if len(response.Choices) > 1 {
-		return nil, fmt.Errorf("responses protocol cannot represent multiple choices")
+		return fmt.Errorf("responses protocol cannot represent multiple choices")
 	}
 	if err := validateResponseContent(response); err != nil {
+		return err
+	}
+	i.storedResponse = response
+	return nil
+}
+
+func (i *ResponseInbound) TransformResponse(ctx context.Context, response *model.InternalLLMResponse) ([]byte, error) {
+	if err := i.ObserveResponse(response); err != nil {
 		return nil, err
 	}
-
-	// Store the response for later retrieval
-	i.storedResponse = response
 
 	// Convert to Responses API format
 	resp := convertToResponsesAPIResponse(response)
@@ -161,30 +174,30 @@ func (i *ResponseInbound) TransformStreamEvents(ctx context.Context, events []mo
 	return i.processStreamEvents(ctx, events, true)
 }
 
+func (i *ResponseInbound) ObserveStreamEvents(ctx context.Context, events []model.StreamEvent) error {
+	if err := wire.ValidateStreamContent(events); err != nil {
+		return err
+	}
+	i.streamAggregator.AddEvents(events)
+	return nil
+}
+
 func (i *ResponseInbound) processStreamEvents(ctx context.Context, events []model.StreamEvent, aggregate bool) ([]byte, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
-	if err := wire.ValidateStreamContent(events); err != nil {
-		return nil, err
-	}
 	if aggregate {
-		if stream := model.InternalResponseFromStreamEvents(events); stream != nil && stream.Object != "[DONE]" {
-			i.streamAggregator.Add(stream)
+		if err := i.ObserveStreamEvents(ctx, events); err != nil {
+			return nil, err
 		}
+	} else if err := wire.ValidateStreamContent(events); err != nil {
+		return nil, err
 	}
 	if raw, present, err := i.nativeStreamFrames(events); present || err != nil {
 		return raw, err
 	}
 
 	var out [][]byte
-
-	// Initialize tool call tracking maps if needed
-	if i.toolCalls == nil {
-		i.toolCalls = make(map[int]*model.ToolCall)
-		i.toolCallItemStarted = make(map[int]bool)
-		i.toolCallOutputIndex = make(map[int]int)
-	}
 
 	for _, event := range events {
 		if event.ID != "" {
@@ -604,22 +617,13 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 		events = append(events, i.closeReasoningItem()...)
 	}
 
+	if i.toolCalls == nil {
+		i.toolCalls = make(map[int]*streamToolCall)
+	}
 	for _, tc := range toolCalls {
-		toolCallIndex := tc.Index
-
-		// Initialize tool call tracking if needed
-		if _, ok := i.toolCalls[toolCallIndex]; !ok {
+		call := i.toolCalls[tc.Index]
+		if call == nil {
 			events = append(events, i.closeCurrentContentPart()...)
-
-			i.toolCalls[toolCallIndex] = &model.ToolCall{
-				Index: toolCallIndex,
-				ID:    tc.ID,
-				Type:  tc.Type,
-				Function: model.FunctionCall{
-					Name:      tc.Function.Name,
-					Arguments: "",
-				},
-			}
 
 			itemID := tc.ID
 			if itemID == "" {
@@ -649,30 +653,24 @@ func (i *ResponseInbound) handleToolCalls(toolCalls []model.ToolCall) [][]byte {
 				Item:        item,
 			}))
 
-			i.toolCallItemStarted[toolCallIndex] = true
-			i.toolCallOutputIndex[toolCallIndex] = i.outputIndex
-			i.currentItemID = itemID
+			call = &streamToolCall{
+				itemID: itemID, callID: tc.ID, name: tc.Function.Name,
+				custom: tc.Type == "custom", outputIndex: i.outputIndex,
+			}
+			i.toolCalls[tc.Index] = call
 			i.outputIndex++
 		}
 
-		// Accumulate arguments
-		i.toolCalls[toolCallIndex].Function.Arguments += tc.Function.Arguments
-
-		// Emit function_call_arguments.delta
 		if tc.Function.Arguments != "" {
-			itemID := i.toolCalls[toolCallIndex].ID
-			if itemID == "" {
-				itemID = i.currentItemID
-			}
-
+			call.arguments.WriteString(tc.Function.Arguments)
 			eventType := "response.function_call_arguments.delta"
-			if i.toolCalls[toolCallIndex].Type == "custom" {
+			if call.custom {
 				eventType = "response.custom_tool_call_input.delta"
 			}
 			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
 				Type:         eventType,
-				ItemID:       &itemID,
-				OutputIndex:  i.toolCallOutputIndex[toolCallIndex],
+				ItemID:       &call.itemID,
+				OutputIndex:  call.outputIndex,
 				ContentIndex: lo.ToPtr(0),
 				Delta:        tc.Function.Arguments,
 			}))
@@ -903,61 +901,48 @@ func (i *ResponseInbound) closeCurrentOutputItem() [][]byte {
 	}
 
 	// Close any open tool call items
-	indices := make([]int, 0, len(i.toolCalls))
-	for index := range i.toolCalls {
-		indices = append(indices, index)
-	}
-	sort.Slice(indices, func(left, right int) bool {
-		return i.toolCallOutputIndex[indices[left]] < i.toolCallOutputIndex[indices[right]]
-	})
-	for _, idx := range indices {
-		tc := i.toolCalls[idx]
-		if i.toolCallItemStarted[idx] {
-			itemID := tc.ID
-			if itemID == "" {
-				itemID = i.currentItemID
-			}
-
-			// Emit function_call_arguments.done
-			toolCallOutputIdx := i.toolCallOutputIndex[idx]
-			doneEvent := &ResponsesStreamEvent{
-				Type:        "response.function_call_arguments.done",
-				ItemID:      &itemID,
-				OutputIndex: toolCallOutputIdx,
-				Arguments:   tc.Function.Arguments,
-			}
-			if tc.Type == "custom" {
-				doneEvent.Type = "response.custom_tool_call_input.done"
-				doneEvent.Input = tc.Function.Arguments
-				doneEvent.Arguments = ""
-			}
-			events = append(events, i.enqueueEvent(doneEvent))
-
-			// Emit output_item.done
-			item := ResponsesItem{
-				ID:        itemID,
-				Type:      "function_call",
-				Status:    lo.ToPtr("completed"),
-				CallID:    tc.ID,
-				Name:      tc.Function.Name,
-				Arguments: tc.Function.Arguments,
-			}
-			i.restoreNamespace(&item)
-			if tc.Type == "custom" {
-				item.Type = "custom_tool_call"
-				item.Input = lo.ToPtr(tc.Function.Arguments)
-				item.Arguments = ""
-			}
-
-			events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
-				Type:        "response.output_item.done",
-				OutputIndex: toolCallOutputIdx,
-				Item:        &item,
-			}))
-
-			i.recordCompletedItem(toolCallOutputIdx, item)
-			i.toolCallItemStarted[idx] = false
+	calls := make([]*streamToolCall, 0, len(i.toolCalls))
+	for _, call := range i.toolCalls {
+		if !call.closed {
+			calls = append(calls, call)
 		}
+	}
+	sort.Slice(calls, func(left, right int) bool {
+		return calls[left].outputIndex < calls[right].outputIndex
+	})
+	for _, call := range calls {
+		arguments := call.arguments.String()
+		doneEvent := &ResponsesStreamEvent{
+			Type:        "response.function_call_arguments.done",
+			ItemID:      &call.itemID,
+			OutputIndex: call.outputIndex,
+			Arguments:   arguments,
+		}
+		item := ResponsesItem{
+			ID:        call.itemID,
+			Type:      "function_call",
+			Status:    lo.ToPtr("completed"),
+			CallID:    call.callID,
+			Name:      call.name,
+			Arguments: arguments,
+		}
+		i.restoreNamespace(&item)
+		if call.custom {
+			doneEvent.Type = "response.custom_tool_call_input.done"
+			doneEvent.Input = arguments
+			doneEvent.Arguments = ""
+			item.Type = "custom_tool_call"
+			item.Input = &arguments
+			item.Arguments = ""
+		}
+		events = append(events, i.enqueueEvent(doneEvent))
+		events = append(events, i.enqueueEvent(&ResponsesStreamEvent{
+			Type:        "response.output_item.done",
+			OutputIndex: call.outputIndex,
+			Item:        &item,
+		}))
+		i.recordCompletedItem(call.outputIndex, item)
+		call.closed = true
 	}
 
 	return events

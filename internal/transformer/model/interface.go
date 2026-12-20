@@ -43,6 +43,13 @@ type InboundStreamEventTransformer interface {
 	TransformStreamEvents(ctx context.Context, events []StreamEvent) ([]byte, error)
 }
 
+// InboundPassthroughObserver retains validated responses for accounting when
+// the relay forwards the native payload directly to the client.
+type InboundPassthroughObserver interface {
+	ObserveResponse(response *InternalLLMResponse) error
+	ObserveStreamEvents(ctx context.Context, events []StreamEvent) error
+}
+
 type OutboundStreamFrameTransformer interface {
 	TransformStreamFrame(context.Context, StreamFrame) ([]StreamEvent, error)
 	EndStream(context.Context) ([]StreamEvent, error)

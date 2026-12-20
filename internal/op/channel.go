@@ -86,6 +86,16 @@ func ChannelCreate(channel *model.Channel, ctx context.Context) error {
 
 // ChannelKeyUpdate 仅更新 ChannelKey 的内存缓存（不落库），并标记为需要在 SaveCache 时写入数据库。
 func ChannelKeyUpdate(key model.ChannelKey) error {
+	return updateChannelKey(key, nil)
+}
+
+// ChannelKeyRecordUsage adds the cost of one completed attempt to the latest
+// cached total, even when other requests started from the same key snapshot.
+func ChannelKeyRecordUsage(key model.ChannelKey, cost float64) error {
+	return updateChannelKey(key, &cost)
+}
+
+func updateChannelKey(key model.ChannelKey, costDelta *float64) error {
 	if key.ID == 0 || key.ChannelID == 0 {
 		return fmt.Errorf("invalid channel key")
 	}
@@ -99,7 +109,14 @@ func ChannelKeyUpdate(key model.ChannelKey) error {
 	if !ok || cached.ChannelID != key.ChannelID {
 		return fmt.Errorf("channel key not found")
 	}
-	cached.TotalCost = key.TotalCost
+	if costDelta == nil {
+		cached.TotalCost = key.TotalCost
+	} else {
+		if *costDelta == 0 && cached.StatusCode == key.StatusCode && cached.LastUseTimeStamp == key.LastUseTimeStamp {
+			return nil
+		}
+		cached.TotalCost += *costDelta
+	}
 	cached.StatusCode = key.StatusCode
 	cached.LastUseTimeStamp = key.LastUseTimeStamp
 	key = cached
@@ -119,6 +136,7 @@ func ChannelKeyUpdate(key model.ChannelKey) error {
 	channelKeyCacheNeedUpdate[key.ID] = struct{}{}
 	return nil
 }
+
 func ChannelBaseUrlUpdate(channelID int, baseUrl []model.BaseUrl) error {
 	channelKeyCacheNeedUpdateLock.Lock()
 	defer channelKeyCacheNeedUpdateLock.Unlock()

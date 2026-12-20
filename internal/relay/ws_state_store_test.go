@@ -10,19 +10,17 @@ import (
 )
 
 func TestResolveWSConversationStateFallsBackToStoredState(t *testing.T) {
-	resetWSConversationStateStore()
-	t.Cleanup(resetWSConversationStateStore)
+	history := make(wsConversationHistory)
 
 	stored := &wsConversationState{
-		DownstreamSessionID: "ws_a",
 		RequestModel:   "gpt-5.4",
 		ChannelID:      11,
 		ChannelKeyID:   22,
 		LastResponseID: "resp_saved",
 	}
-	storeWSConversationState(7, "gpt-5.4", stored, time.Minute)
+	history.save("gpt-5.4", stored, time.Minute)
 
-	resolved := resolveWSConversationState(7, "gpt-5.4", nil, true, "ws_a")
+	resolved := history.resolve("gpt-5.4", nil, true)
 	if resolved == nil {
 		t.Fatalf("expected stored conversation state to be resolved")
 	}
@@ -35,48 +33,43 @@ func TestResolveWSConversationStateFallsBackToStoredState(t *testing.T) {
 }
 
 func TestResolveWSConversationStatePrefersMatchingLocalState(t *testing.T) {
-	resetWSConversationStateStore()
-	t.Cleanup(resetWSConversationStateStore)
+	history := make(wsConversationHistory)
 
-	storeWSConversationState(7, "gpt-5.4", &wsConversationState{DownstreamSessionID: "ws_a", RequestModel: "gpt-5.4", LastResponseID: "resp_saved"}, time.Minute)
+	history.save("gpt-5.4", &wsConversationState{RequestModel: "gpt-5.4", LastResponseID: "resp_saved"}, time.Minute)
 	local := &wsConversationState{RequestModel: "gpt-5.4", LastResponseID: "resp_local"}
 
-	resolved := resolveWSConversationState(7, "gpt-5.4", local, true, "ws_a")
+	resolved := history.resolve("gpt-5.4", local, true)
 	if resolved != local {
 		t.Fatalf("expected matching local state to be reused")
 	}
 }
 
 func TestResolveWSConversationStateDoesNotRestoreStoredStateForFreshConnection(t *testing.T) {
-	resetWSConversationStateStore()
-	t.Cleanup(resetWSConversationStateStore)
+	history := make(wsConversationHistory)
 
-	storeWSConversationState(7, "gpt-5.4", &wsConversationState{
-		DownstreamSessionID: "ws_a",
+	history.save("gpt-5.4", &wsConversationState{
 		RequestModel:   "gpt-5.4",
 		LastResponseID: "resp_saved",
 		Transcript:     []transformerModel.Message{{Role: "assistant"}},
 	}, time.Minute)
 
-	resolved := resolveWSConversationState(7, "gpt-5.4", nil, false, "ws_b")
+	resolved := history.resolve("gpt-5.4", nil, false)
 	if resolved != nil {
 		t.Fatalf("expected fresh connection to ignore stored continuation state, got %#v", resolved)
 	}
 }
 
 func TestResolveWSConversationStateRestoresStoredStateForContinuation(t *testing.T) {
-	resetWSConversationStateStore()
-	t.Cleanup(resetWSConversationStateStore)
+	history := make(wsConversationHistory)
 
-	storeWSConversationState(7, "gpt-5.4", &wsConversationState{
-		DownstreamSessionID: "ws_a",
+	history.save("gpt-5.4", &wsConversationState{
 		RequestModel:   "gpt-5.4",
 		LastResponseID: "resp_saved",
 		Transcript:     []transformerModel.Message{{Role: "assistant"}},
 	}, time.Minute)
 
 	local := &wsConversationState{RequestModel: "other-model"}
-	resolved := resolveWSConversationState(7, "gpt-5.4", local, true, "ws_a")
+	resolved := history.resolve("gpt-5.4", local, true)
 	if resolved == nil {
 		t.Fatalf("expected stored continuation state to be restored")
 	}
@@ -86,23 +79,36 @@ func TestResolveWSConversationStateRestoresStoredStateForContinuation(t *testing
 }
 
 func TestShouldRestoreStoredWSConversationState(t *testing.T) {
-	if resolveWSConversationState(7, "", nil, true, "ws_a") != nil {
+	if (wsConversationHistory{}).resolve("", nil, true) != nil {
 		t.Fatalf("expected empty request model to skip restore")
 	}
 }
 
 func TestResolveWSConversationStateIsSessionScoped(t *testing.T) {
-	resetWSConversationStateStore()
-	t.Cleanup(resetWSConversationStateStore)
+	history := make(wsConversationHistory)
 
-	storeWSConversationState(7, "gpt-5.4", &wsConversationState{
-		DownstreamSessionID: "ws_a",
-		RequestModel:       "gpt-5.4",
-		LastResponseID:     "resp_saved",
+	history.save("gpt-5.4", &wsConversationState{
+		RequestModel:   "gpt-5.4",
+		LastResponseID: "resp_saved",
 	}, time.Minute)
 
-	if resolved := resolveWSConversationState(7, "gpt-5.4", nil, true, "ws_b"); resolved != nil {
+	other := make(wsConversationHistory)
+	if resolved := other.resolve("gpt-5.4", nil, true); resolved != nil {
 		t.Fatalf("expected different downstream session to not restore state, got %#v", resolved)
+	}
+}
+
+func TestWSConversationHistoryReleasesExpiredModels(t *testing.T) {
+	history := make(wsConversationHistory)
+	state := &wsConversationState{RequestModel: "old", LastResponseID: "resp_saved"}
+	history.save("old", state, -time.Second)
+	if history.resolve("old", nil, true) != nil || len(history) != 0 {
+		t.Fatal("expired state survived a restore attempt")
+	}
+	history.save("old", state, -time.Second)
+	history.save("new", &wsConversationState{RequestModel: "new"}, time.Minute)
+	if _, ok := history["old"]; ok {
+		t.Fatal("expired state retained after switching models")
 	}
 }
 

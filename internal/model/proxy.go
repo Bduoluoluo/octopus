@@ -83,25 +83,33 @@ func (m ProxyUsageMode) Validate(allowInherit bool) error {
 }
 
 func NormalizeProxyURL(value string) (string, error) {
+	parsed, err := ParseProxyURL(value)
+	if err != nil {
+		return "", err
+	}
+	return parsed.String(), nil
+}
+
+func ParseProxyURL(value string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
-		return "", fmt.Errorf("proxy url is required")
+		return nil, fmt.Errorf("proxy url is required")
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("invalid proxy url: %w", err)
+		return nil, fmt.Errorf("invalid proxy url: %w", err)
 	}
 	parsed.Scheme = strings.ToLower(strings.TrimSpace(parsed.Scheme))
 	parsed.Host = strings.ToLower(strings.TrimSpace(parsed.Host))
 	switch parsed.Scheme {
 	case "http", "https", "socks", "socks5":
 	default:
-		return "", fmt.Errorf("unsupported proxy scheme: %s", parsed.Scheme)
+		return nil, fmt.Errorf("unsupported proxy scheme: %s", parsed.Scheme)
 	}
 	if parsed.Host == "" {
-		return "", fmt.Errorf("proxy url must have a host")
+		return nil, fmt.Errorf("proxy url must have a host")
 	}
-	return parsed.String(), nil
+	return parsed, nil
 }
 
 func (p *ProxyConfiguration) Normalize() error {

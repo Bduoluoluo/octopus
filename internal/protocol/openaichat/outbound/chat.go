@@ -1,17 +1,16 @@
 package outbound
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/xuanli27/octopus/internal/protocol/openaichat"
 	responsesCodec "github.com/xuanli27/octopus/internal/protocol/openairesponses/outbound"
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
@@ -116,12 +115,11 @@ func (o *ChatOutbound) TransformRequest(ctx context.Context, request *model.Inte
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(body))
+	req, err := shared.NewJSONRequest(ctx, "", body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	applyOpenAIOrgProjectHeaders(req, request)
@@ -264,7 +262,7 @@ func convertToolsToChatCompletions(tools []model.Tool) []ChatCompletionsTool {
 }
 
 func (o *ChatOutbound) TransformResponse(ctx context.Context, response *http.Response) (*model.InternalLLMResponse, error) {
-	body, err := io.ReadAll(response.Body)
+	body, err := shared.ReadBody(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}

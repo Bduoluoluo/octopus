@@ -304,6 +304,33 @@ func TestResponseModelCompactProxy(t *testing.T) {
 	}
 }
 
+func TestCompactInvalidSuccessLeavesResponseUnwritten(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{"", http.StatusBadGateway},
+		{`{}`, http.StatusBadGateway},
+		{`{"error":{"message":"rate limit exceeded"}}`, http.StatusTooManyRequests},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+		channel := &dbmodel.Channel{ID: 1, Type: outbound.OutboundTypeOpenAIResponse, BaseUrls: []dbmodel.BaseUrl{{URL: server.URL}}}
+		iter := balancer.NewIterator(dbmodel.Group{Items: []dbmodel.GroupItem{{ChannelID: 1, ModelName: "model"}}}, 1, "model")
+		iter.Next()
+		metrics := NewRelayMetrics(1, "model", nil, nil)
+		code, _, err := forwardResponsesCompact(ctx, metrics, iter, channel, dbmodel.ChannelKey{ID: 1, ChannelKey: "test"}, []byte(`{"model":"model","input":"hi"}`))
+		server.Close()
+		if err == nil || code != tc.status || ctx.Writer.Written() || metrics.InternalResponse != nil {
+			t.Fatalf("invalid compact response %q: code=%d err=%v written=%t", tc.body, code, err, ctx.Writer.Written())
+		}
+	}
+}
+
 func TestResponseModelImageWriterAcrossChunks(t *testing.T) {
 	image := strings.Repeat("YQ==", 100000)
 	input := `{"data":[{"model":"nested","b64_json":"` + image + `"}],"mo\u0064el" : "upstream", "metadata":{"model":"upstream"},"usage":{"input_tokens":10}}`

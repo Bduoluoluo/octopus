@@ -56,7 +56,7 @@ func HandleWSResponse(c *gin.Context) {
 
 	log.Debugf("ws client connected (apikey=%d)", apiKeyID)
 
-	downstreamSessionID := fmt.Sprintf("ws_%d", time.Now().UnixNano())
+	history := make(wsConversationHistory)
 	var conversationState *wsConversationState
 
 	// Message loop
@@ -85,40 +85,36 @@ func HandleWSResponse(c *gin.Context) {
 			continue
 		}
 
-		var msg struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(data, &msg); err != nil {
+		var reqBody map[string]json.RawMessage
+		if err := json.Unmarshal(data, &reqBody); err != nil {
 			writeWSError(ctx, conn, 400, "invalid_request", "Failed to parse message")
 			continue
 		}
-
-		if msg.Type != "response.create" {
+		var eventType string
+		if raw, ok := reqBody["type"]; ok && json.Unmarshal(raw, &eventType) != nil {
+			writeWSError(ctx, conn, 400, "invalid_request", "Failed to parse message")
+			continue
+		}
+		if eventType != "response.create" {
 			writeWSError(ctx, conn, 400, "invalid_request",
-				fmt.Sprintf("Unknown message type: %s", msg.Type))
+				fmt.Sprintf("Unknown message type: %s", eventType))
 			continue
 		}
 
-		conversationState = processWSResponseCreate(ctx, conn, data, apiKeyID, supportedModels, modelListMode, downstreamSessionID, conversationState)
+		conversationState = processWSResponseCreate(ctx, conn, reqBody, apiKeyID, supportedModels, modelListMode, history, conversationState)
 	}
 }
 
 func processWSResponseCreate(
 	ctx context.Context,
 	conn *websocket.Conn,
-	data []byte,
+	reqBody map[string]json.RawMessage,
 	apiKeyID int,
 	supportedModels string,
 	modelListMode string,
-	downstreamSessionID string,
+	history wsConversationHistory,
 	conversationState *wsConversationState,
 ) *wsConversationState {
-	var reqBody map[string]json.RawMessage
-	if err := json.Unmarshal(data, &reqBody); err != nil {
-		writeWSError(ctx, conn, 400, "invalid_request", "Failed to parse request body")
-		return conversationState
-	}
-
 	// Remove WS-only fields
 	delete(reqBody, "type")
 	requestModel := strings.TrimSpace(extractWSRequestModel(reqBody))
@@ -129,7 +125,7 @@ func processWSResponseCreate(
 		requestedPreviousResponseID = strings.TrimSpace(requestedPreviousResponseID)
 	}
 	hadLocalState := conversationState != nil
-	conversationState = resolveWSConversationState(apiKeyID, requestModel, conversationState, allowStoredRestore, downstreamSessionID)
+	conversationState = history.resolve(requestModel, conversationState, allowStoredRestore)
 	hasResolvedState := conversationState != nil
 	resolvedLastResponseID := ""
 	if conversationState != nil {
@@ -137,9 +133,6 @@ func processWSResponseCreate(
 	}
 	log.Debugf("ws response.create state resolved (apikey=%d, request_model=%s, requested_prev=%s, explicit_continuation=%t, had_local_state=%t, resolved_state=%t, resolved_last_response_id=%s)",
 		apiKeyID, requestModel, requestedPreviousResponseID, allowStoredRestore, hadLocalState, hasResolvedState, resolvedLastResponseID)
-	if conversationState != nil {
-		conversationState.DownstreamSessionID = downstreamSessionID
-	}
 	rewriteWSPreviousResponseID(reqBody, conversationState)
 	preferredSticky := wsConversationStateToSticky(conversationState)
 	if preferredSticky == nil && requestedPreviousResponseID != "" {
@@ -170,8 +163,6 @@ func processWSResponseCreate(
 		delete(reqBody, "generate")
 	}
 
-	injectWSPreviousResponseID(reqBody, conversationState)
-
 	// Force stream mode
 	reqBody["stream"] = json.RawMessage("true")
 
@@ -183,28 +174,28 @@ func processWSResponseCreate(
 
 	// Parse request
 	inAdapter := inbound.Get(inbound.InboundTypeOpenAIResponse)
-	internalRequest, err := inAdapter.TransformRequest(ctx, bodyBytes)
+	originalRequest, err := inAdapter.TransformRequest(ctx, bodyBytes)
 	if err != nil {
 		writeWSError(ctx, conn, 400, "invalid_request", err.Error())
 		return conversationState
 	}
-	originalRequest := cloneInternalRequest(internalRequest)
 	continuationRequested := allowStoredRestore || requestContainsToolOutputs(originalRequest)
 	if !continuationRequested {
-		deleteWSConversationState(apiKeyID, requestModel, downstreamSessionID)
+		delete(history, requestModel)
 		conversationState = nil
 		preferredSticky = nil
 	}
-	executionRequest := originalRequest
+	var executionRequest *transformerModel.InternalLLMRequest
 	if conversationState != nil && continuationRequested {
 		if conversationState.ShouldUseNativeContinuation(originalRequest) {
 			log.Debugf("ws relay using native continuation (apikey=%d, request_model=%s, previous_response_id=%s)", apiKeyID, requestModel, currentPreviousResponseID(originalRequest))
 		} else if conversationState.ShouldUseLocalReplay(originalRequest) {
-			replayedRequest := conversationState.BuildReplayRequest(originalRequest)
-			if replayedRequest != nil {
-				executionRequest = replayedRequest
-			}
+			executionRequest = conversationState.BuildReplayRequest(originalRequest)
 		}
+	}
+
+	if executionRequest == nil {
+		executionRequest = cloneInternalRequest(originalRequest)
 	}
 
 	// Check supported models (allow/deny list, issue #102)
@@ -214,7 +205,7 @@ func processWSResponseCreate(
 	}
 
 	requestModel = executionRequest.Model
-	req, group, err := newWSRelayRequest(ctx, conn, inAdapter, apiKeyID, requestModel, cloneInternalRequest(executionRequest), originalRequest, preferredSticky, bodyBytes)
+	req, group, err := newWSRelayRequest(ctx, conn, inAdapter, apiKeyID, requestModel, executionRequest, originalRequest, preferredSticky, bodyBytes)
 	if err != nil {
 		status := 404
 		code := "model_not_found"
@@ -250,7 +241,6 @@ func processWSResponseCreate(
 		replayedRequest := conversationState.BuildReplayRequest(originalRequest)
 		replayReq, replayGroup, replayErr := newWSRelayRequest(ctx, conn, inAdapter, apiKeyID, requestModel, replayedRequest, originalRequest, preferredSticky, bodyBytes)
 		if replayErr == nil {
-			replayReq.metrics.SetWSMode(dbmodel.RelayLogWSModeReplay)
 			replayReq.metrics.SetWSRecovery(dbmodel.RelayLogWSRecoveryReplay)
 			req = replayReq
 			group = replayGroup
@@ -261,9 +251,8 @@ func processWSResponseCreate(
 	result = finalizeWSRelay(ctx, conn, req, result)
 	if result.Success {
 		if conversationState == nil {
-			conversationState = &wsConversationState{DownstreamSessionID: downstreamSessionID}
+			conversationState = &wsConversationState{}
 		}
-		conversationState.DownstreamSessionID = downstreamSessionID
 		if channelID, keyID := finalChannelKey(req.iter.Attempts()); channelID > 0 {
 			conversationState.ChannelID = channelID
 			conversationState.ChannelKeyID = keyID
@@ -275,7 +264,7 @@ func processWSResponseCreate(
 			conversationState.MarkNativeContinuationReady()
 		}
 		conversationState.ApplySuccessfulTurn(originalRequest, req.metrics.InternalResponse)
-		storeWSConversationState(apiKeyID, requestModel, conversationState, wsConversationStateTTL(group.SessionKeepTime))
+		history.save(requestModel, conversationState, wsConversationStateTTL(group.SessionKeepTime))
 		log.Debugf("ws relay success state stored (apikey=%d, request_model=%s, ws_mode=%v, ws_recovery=%v, last_response_id=%s, channel=%d, key=%d)",
 			apiKeyID, requestModel, req.metrics.WSMode, req.metrics.WSRecovery,
 			strings.TrimSpace(conversationState.LastResponseID), conversationState.ChannelID, conversationState.ChannelKeyID)
@@ -283,7 +272,7 @@ func processWSResponseCreate(
 	}
 	if result.ResetConversation {
 		log.Debugf("ws relay clearing conversation state (apikey=%d, request_model=%s, err=%v)", apiKeyID, requestModel, result.Err)
-		deleteWSConversationState(apiKeyID, requestModel, downstreamSessionID)
+		delete(history, requestModel)
 		return nil
 	}
 
@@ -400,6 +389,9 @@ func newWSRelayRequest(
 	preferredSticky *balancer.SessionEntry,
 	rawBody []byte,
 ) (*relayRequest, *dbmodel.Group, error) {
+	if executionRequest == nil {
+		return nil, nil, fmt.Errorf("missing replay request")
+	}
 	group, err := op.GroupGetEnabledMap(requestModel, ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("model not found")
@@ -415,6 +407,7 @@ func newWSRelayRequest(
 		ctx:             ctx,
 		inAdapter:       inAdapter,
 		internalRequest: executionRequest,
+		rawBody:         rawBody,
 		metrics:         NewRelayMetrics(apiKeyID, requestModel, rawBody, metricsRequest),
 		apiKeyID:        apiKeyID,
 		requestModel:    requestModel,
@@ -438,18 +431,11 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 		var cancel context.CancelFunc
 		relayCtx, cancel = context.WithTimeoutCause(ctx, budget, errLocalRelayBudgetExceeded)
 		defer cancel()
-		if req != nil {
-			req.ctx = relayCtx
-		}
+		req.ctx = relayCtx
+		req.metrics.SetWSMode(dbmodel.RelayLogWSModeReplay)
 	}
 
-	maxSameChannelRetries := 1
-	if group.RetryEnabled {
-		maxSameChannelRetries = group.MaxRetries
-		if maxSameChannelRetries <= 0 {
-			maxSameChannelRetries = 3
-		}
-	}
+	maxRounds := retryRounds(group)
 
 	var lastErr error
 	var lastResult attemptResult
@@ -459,7 +445,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 		maxChannelAttempts = 3
 	}
 
-	for round := 0; round < maxSameChannelRetries; round++ {
+	for round := 0; round < maxRounds; round++ {
 		if round > 0 {
 			req.iter.Reset()
 		}
@@ -511,34 +497,14 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 
 			req.internalRequest.Model = item.ModelName
 
-			selectOpts := dbmodel.ChannelKeySelectOptions{
-				ExcludeKeyIDs:  make(map[int]struct{}),
-				PreferredKeyID: req.iter.StickyKeyID(),
-			}
-
-			var usedKey dbmodel.ChannelKey
-			for {
-				usedKey = channel.GetChannelKey(selectOpts)
-				if usedKey.ChannelKey == "" {
-					break
-				}
-				if !req.iter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name) {
-					break
-				}
-				selectOpts.ExcludeKeyIDs[usedKey.ID] = struct{}{}
-				usedKey = dbmodel.ChannelKey{}
-			}
+			usedKey := req.iter.SelectChannelKey(channel)
 			if usedKey.ChannelKey == "" {
-				if len(selectOpts.ExcludeKeyIDs) == 0 {
-					req.iter.Skip(channel.ID, 0, channel.Name, "no available key")
-				}
 				continue
 			}
 
 			log.Debugf("ws request model %s, forwarding to channel: %s model: %s (attempt %d/%d)",
 				req.requestModel, channel.Name, item.ModelName, req.iter.Index()+1, req.iter.Len())
 
-			var result attemptResult
 			ra := &relayAttempt{
 				relayRequest:         req,
 				outAdapter:           outAdapter,
@@ -546,14 +512,12 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				usedKey:              usedKey,
 				firstTokenTimeOutSec: group.FirstTokenTimeOut,
 			}
-			result = ra.attempt()
-			if result.Success || result.Written || result.Canceled || result.ResetConversation || !isRetryableStatus(result.StatusCode) {
-				retryChannels[channel.ID] = false
-			} else {
-				retryChannels[channel.ID] = true
+			result := ra.attempt()
+			if round+1 < maxRounds {
+				retryChannels[channel.ID] = result.channelFailed() && isRetryableStatus(result.StatusCode)
 			}
 
-			if !result.Success && !result.Written && !result.Canceled && !result.ResetConversation {
+			if result.channelFailed() {
 				failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
 				if replayExact && result.StatusCode == http.StatusServiceUnavailable && isNoAvailableAccountError(relayErrorMessage(result.Err)) {
 					failureKind = balancer.FailureHard
@@ -607,11 +571,6 @@ func finalizeWSRelay(ctx context.Context, conn *websocket.Conn, req *relayReques
 	}
 	writeWSError(ctx, conn, 502, "all_channels_failed", "All channels failed")
 	return result
-}
-
-func injectWSPreviousResponseID(reqBody map[string]json.RawMessage, state *wsConversationState) {
-	// Local continuation now prefers exact replay over implicit previous_response_id injection.
-	// Explicit client-supplied previous_response_id is still preserved elsewhere.
 }
 
 func rewriteWSPreviousResponseID(reqBody map[string]json.RawMessage, state *wsConversationState) {

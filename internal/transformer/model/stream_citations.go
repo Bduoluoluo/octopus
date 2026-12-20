@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -16,6 +17,7 @@ type streamBlockKey struct {
 }
 
 type aggregatedStreamBlock struct {
+	buffers      streamFragments
 	key          streamBlockKey
 	order        int
 	kind         string
@@ -35,20 +37,19 @@ type aggregatedStreamBlock struct {
 	argumentsSet bool
 }
 
-func applyCitationBlocks(response *InternalLLMResponse, chunks []*InternalLLMResponse) error {
+func applyCitationBlocks(response *InternalLLMResponse, events []StreamEvent) error {
 	blocks := make(map[streamBlockKey]*aggregatedStreamBlock)
 	last := make(map[int]*aggregatedStreamBlock)
 	lastThinking := make(map[streamBlockKey]*aggregatedStreamBlock)
 	lastText := make(map[streamBlockKey]*aggregatedStreamBlock)
-	itemPositions := make(map[string]int)
-	for _, chunk := range chunks {
-		if chunk == nil {
-			continue
-		}
-		for _, event := range chunk.ProtocolEvents {
-			if event.OutputIndex != nil && event.ItemID != "" {
-				itemPositions[fmt.Sprintf("%d:%s", event.Index, event.ItemID)] = *event.OutputIndex
-			}
+	type itemKey struct {
+		choice int
+		id     string
+	}
+	itemPositions := make(map[itemKey]int)
+	for _, event := range events {
+		if event.OutputIndex != nil && event.ItemID != "" {
+			itemPositions[itemKey{event.Index, event.ItemID}] = *event.OutputIndex
 		}
 	}
 	nextUnindexed := make(map[int]int)
@@ -61,174 +62,167 @@ func applyCitationBlocks(response *InternalLLMResponse, chunks []*InternalLLMRes
 		blocks[key] = block
 		return block
 	}
-	for _, chunk := range chunks {
-		if chunk == nil {
+	for _, event := range events {
+		if event.NativeItem != nil {
+			var nativeFields ProtocolFields
+			if err := json.Unmarshal(event.NativeItem.Raw, &nativeFields); err != nil {
+				return fmt.Errorf("invalid native stream item: %w", err)
+			}
+			if nativeFields == nil {
+				return fmt.Errorf("native stream item must be an object")
+			}
+			if event.NativeItem.Format == APIFormatAnthropicMessage && event.NativeItem.Position >= 0 {
+				var kind string
+				if err := json.Unmarshal(nativeFields["type"], &kind); err != nil {
+					return fmt.Errorf("invalid native block type: %w", err)
+				}
+				if kind == "" {
+					return fmt.Errorf("native content block missing type")
+				}
+			}
+		}
+		if event.Kind == StreamEventKindContentBlockStop || event.Kind == StreamEventKindToolCallStop {
+			for _, block := range blocks {
+				if block.key.choice != event.Index {
+					continue
+				}
+				if event.OutputIndex != nil && block.key.output != *event.OutputIndex {
+					continue
+				}
+				if event.ContentIndex != nil && block.key.content != *event.ContentIndex {
+					continue
+				}
+				if event.ContentIndex == nil && event.OutputIndex == nil && last[event.Index] != block {
+					continue
+				}
+				block.closed = true
+			}
 			continue
 		}
-		events := chunk.ProtocolEvents
-		if len(events) == 0 {
-			events = StreamEventsFromInternalResponse(chunk)
+		if event.OutputIndex != nil && event.ItemID != "" {
+			itemPositions[itemKey{event.Index, event.ItemID}] = *event.OutputIndex
 		}
-		for _, event := range events {
-			if event.NativeItem != nil {
-				var nativeFields ProtocolFields
-				if err := json.Unmarshal(event.NativeItem.Raw, &nativeFields); err != nil {
-					return fmt.Errorf("invalid native stream item: %w", err)
-				}
-				if nativeFields == nil {
-					return fmt.Errorf("native stream item must be an object")
-				}
-				if event.NativeItem.Format == APIFormatAnthropicMessage && event.NativeItem.Position >= 0 {
-					var kind string
-					if err := json.Unmarshal(nativeFields["type"], &kind); err != nil {
-						return fmt.Errorf("invalid native block type: %w", err)
-					}
-					if kind == "" {
-						return fmt.Errorf("native content block missing type")
-					}
-				}
+		if len(response.RawResponsesOutputItems) == 0 && event.NativeItem != nil && event.NativeItem.Format == APIFormatOpenAIResponse {
+			snapshots = mergeStreamItems(snapshots, []ProtocolItem{*event.NativeItem})
+		}
+		if event.NativeItem != nil && event.NativeItem.Position < 0 {
+			nativeEvents[event.Index] = append(nativeEvents[event.Index], cloneProtocolItems([]ProtocolItem{*event.NativeItem})[0])
+			continue
+		}
+		kind := streamBlockKind(event)
+		if kind == "" {
+			continue
+		}
+		key := streamBlockKey{choice: event.Index, output: -1, content: -1}
+		if event.OutputIndex != nil {
+			key.output = *event.OutputIndex
+		} else if event.ItemID != "" {
+			if position, exists := itemPositions[itemKey{event.Index, event.ItemID}]; exists {
+				key.output = position
+			} else {
+				key.item = event.ItemID
 			}
-			if event.Kind == StreamEventKindContentBlockStop || event.Kind == StreamEventKindToolCallStop {
-				for _, block := range blocks {
-					if block.key.choice != event.Index {
-						continue
-					}
-					if event.OutputIndex != nil && block.key.output != *event.OutputIndex {
-						continue
-					}
-					if event.ContentIndex != nil && block.key.content != *event.ContentIndex {
-						continue
-					}
-					if event.ContentIndex == nil && event.OutputIndex == nil && last[event.Index] != block {
-						continue
-					}
-					block.closed = true
-				}
-				continue
-			}
-			if event.OutputIndex != nil && event.ItemID != "" {
-				itemPositions[fmt.Sprintf("%d:%s", event.Index, event.ItemID)] = *event.OutputIndex
-			}
-			if event.NativeItem != nil && event.NativeItem.Format == APIFormatOpenAIResponse {
-				snapshots = mergeStreamItems(snapshots, []ProtocolItem{*event.NativeItem})
-			}
-			if event.NativeItem != nil && event.NativeItem.Position < 0 {
-				nativeEvents[event.Index] = append(nativeEvents[event.Index], cloneProtocolItems([]ProtocolItem{*event.NativeItem})[0])
-				continue
-			}
-			kind := streamBlockKind(event)
-			if kind == "" {
-				continue
-			}
-			key := streamBlockKey{choice: event.Index, output: -1, content: -1}
-			if event.OutputIndex != nil {
-				key.output = *event.OutputIndex
-			} else if event.ItemID != "" {
-				if position, exists := itemPositions[fmt.Sprintf("%d:%s", event.Index, event.ItemID)]; exists {
-					key.output = position
-				} else {
-					key.item = event.ItemID
-				}
-			}
-			scope := key
-			if event.ContentIndex != nil {
-				key.content = *event.ContentIndex
-			} else if event.NativeItem != nil && event.NativeItem.Format == APIFormatAnthropicMessage {
-				key.content = event.NativeItem.Position
-			}
-			if event.NativeItem != nil && event.NativeItem.Format == APIFormatOpenAIResponse {
-				continue
-			}
-			var block *aggregatedStreamBlock
-			if key.content < 0 && event.Kind != StreamEventKindContentBlockStart {
-				if kind == "thinking" {
-					block = lastThinking[scope]
-				}
-				if kind == "text" {
-					block = lastText[scope]
-				}
-				if block != nil && block.closed && event.Kind != StreamEventKindSignatureDelta {
-					block = nil
-				}
-			}
-			if block == nil && key.content >= 0 {
-				block = blocks[key]
-			}
-			if block == nil && key.content < 0 {
-				previous := last[event.Index]
-				if previous != nil && !previous.closed && previous.key.output == key.output && previous.key.item == key.item && previous.kind == kind && event.Kind != StreamEventKindContentBlockStart {
-					block = previous
-				} else {
-					key.content = -1 - nextUnindexed[event.Index]
-					nextUnindexed[event.Index]++
-				}
-			}
-			if block == nil {
-				block = newBlock(key, kind)
-			}
-			last[event.Index] = block
-			if kind == "thinking" || kind == "redacted_thinking" {
-				sawReasoning[event.Index] = true
-				if kind == "thinking" {
-					lastThinking[scope] = block
-				}
+		}
+		scope := key
+		if event.ContentIndex != nil {
+			key.content = *event.ContentIndex
+		} else if event.NativeItem != nil && event.NativeItem.Format == APIFormatAnthropicMessage {
+			key.content = event.NativeItem.Position
+		}
+		if event.NativeItem != nil && event.NativeItem.Format == APIFormatOpenAIResponse {
+			continue
+		}
+		var block *aggregatedStreamBlock
+		if key.content < 0 && event.Kind != StreamEventKindContentBlockStart {
+			if kind == "thinking" {
+				block = lastThinking[scope]
 			}
 			if kind == "text" {
-				sawText[event.Index] = true
-				lastText[scope] = block
+				block = lastText[scope]
 			}
-			if event.NativeItem != nil {
-				block.native = &ProtocolItem{Format: event.NativeItem.Format, Position: event.NativeItem.Position, Raw: cloneRawMessage(event.NativeItem.Raw)}
-				if err := json.Unmarshal(event.NativeItem.Raw, &block.fields); err != nil {
-					return fmt.Errorf("invalid native stream block: %w", err)
-				}
-				if block.fields == nil {
-					return fmt.Errorf("native stream block must be an object")
-				}
-				if err := readInitialBlock(block); err != nil {
-					return err
+			if block != nil && block.closed && event.Kind != StreamEventKindSignatureDelta {
+				block = nil
+			}
+		}
+		if block == nil && key.content >= 0 {
+			block = blocks[key]
+		}
+		if block == nil && key.content < 0 {
+			previous := last[event.Index]
+			if previous != nil && !previous.closed && previous.key.output == key.output && previous.key.item == key.item && previous.kind == kind && event.Kind != StreamEventKindContentBlockStart {
+				block = previous
+			} else {
+				key.content = -1 - nextUnindexed[event.Index]
+				nextUnindexed[event.Index]++
+			}
+		}
+		if block == nil {
+			block = newBlock(key, kind)
+		}
+		last[event.Index] = block
+		if kind == "thinking" || kind == "redacted_thinking" {
+			sawReasoning[event.Index] = true
+			if kind == "thinking" {
+				lastThinking[scope] = block
+			}
+		}
+		if kind == "text" {
+			sawText[event.Index] = true
+			lastText[scope] = block
+		}
+		if event.NativeItem != nil {
+			block.buffers = streamFragments{}
+			block.native = &ProtocolItem{Format: event.NativeItem.Format, Position: event.NativeItem.Position, Raw: cloneRawMessage(event.NativeItem.Raw)}
+			if err := json.Unmarshal(event.NativeItem.Raw, &block.fields); err != nil {
+				return fmt.Errorf("invalid native stream block: %w", err)
+			}
+			if block.fields == nil {
+				return fmt.Errorf("native stream block must be an object")
+			}
+			if err := readInitialBlock(block); err != nil {
+				return err
+			}
+		}
+		switch event.Kind {
+		case StreamEventKindContentBlockStart:
+			if event.ContentBlock != nil {
+				if block.native == nil {
+					block.buffers.text.Reset()
+					block.text = event.ContentBlock.Text
+					block.data = event.ContentBlock.Data
 				}
 			}
-			switch event.Kind {
-			case StreamEventKindContentBlockStart:
-				if event.ContentBlock != nil {
-					if block.native == nil {
-						block.text = event.ContentBlock.Text
-						block.data = event.ContentBlock.Data
-					}
+		case StreamEventKindTextDelta:
+			if event.Delta != nil {
+				block.text = appendFragment(&block.buffers.text, block.text, event.Delta.Text)
+				block.refusal = appendFragment(&block.buffers.refusal, block.refusal, event.Delta.Refusal)
+				block.textSet = true
+			}
+		case StreamEventKindThinkingDelta:
+			if event.Delta != nil {
+				block.thinking = appendFragment(&block.buffers.thinking, block.thinking, event.Delta.Thinking)
+				block.signature = appendFragment(&block.buffers.signature, block.signature, event.Delta.Signature)
+				block.thinkingSet = true
+				block.signatureSet = block.signatureSet || event.Delta.Signature != ""
+			}
+		case StreamEventKindSignatureDelta:
+			if event.Delta != nil {
+				block.signature = appendFragment(&block.buffers.signature, block.signature, event.Delta.Signature)
+				block.signatureSet = true
+			}
+		case StreamEventKindCitationDelta:
+			if event.Citation != nil {
+				block.citations = append(block.citations, *event.Citation)
+			}
+		case StreamEventKindToolCallStart, StreamEventKindToolCallDelta:
+			if event.ToolCall != nil {
+				arguments := event.ToolCall.Function.Arguments
+				if event.Delta != nil && event.Delta.Arguments != "" {
+					arguments = event.Delta.Arguments
 				}
-			case StreamEventKindTextDelta:
-				if event.Delta != nil {
-					block.text += event.Delta.Text
-					block.refusal += event.Delta.Refusal
-					block.textSet = true
-				}
-			case StreamEventKindThinkingDelta:
-				if event.Delta != nil {
-					block.thinking += event.Delta.Thinking
-					block.signature += event.Delta.Signature
-					block.thinkingSet = true
-					block.signatureSet = block.signatureSet || event.Delta.Signature != ""
-				}
-			case StreamEventKindSignatureDelta:
-				if event.Delta != nil {
-					block.signature += event.Delta.Signature
-					block.signatureSet = true
-				}
-			case StreamEventKindCitationDelta:
-				if event.Citation != nil {
-					block.citations = append(block.citations, *event.Citation)
-				}
-			case StreamEventKindToolCallStart, StreamEventKindToolCallDelta:
-				if event.ToolCall != nil {
-					arguments := event.ToolCall.Function.Arguments
-					if event.Delta != nil && event.Delta.Arguments != "" {
-						arguments = event.Delta.Arguments
-					}
-					if arguments != "" {
-						block.arguments += arguments
-						block.argumentsSet = true
-					}
+				if arguments != "" {
+					block.arguments = appendFragment(&block.buffers.arguments, block.arguments, arguments)
+					block.argumentsSet = true
 				}
 			}
 		}
@@ -390,10 +384,22 @@ func applyCitationBlocks(response *InternalLLMResponse, chunks []*InternalLLMRes
 		if err := json.Unmarshal(response.RawResponsesOutputItems, &rawItems); err != nil {
 			return fmt.Errorf("invalid Responses output snapshot: %w", err)
 		}
-		snapshots = nil
-		for position, raw := range rawItems {
-			snapshots = mergeStreamItems(snapshots, []ProtocolItem{{Format: APIFormatOpenAIResponse, Position: position, Raw: raw}})
+		// A terminal snapshot is already ordered. Keep the last occurrence
+		// of each item ID without decoding or sorting all prior items again.
+		seen := make(map[string]bool)
+		for position := len(rawItems) - 1; position >= 0; position-- {
+			raw := rawItems[position]
+			if len(rawItems) > 1 {
+				if id := streamItemID(raw); id != "" {
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+				}
+			}
+			snapshots = append(snapshots, ProtocolItem{Format: APIFormatOpenAIResponse, Position: position, Raw: raw})
 		}
+		slices.Reverse(snapshots)
 	}
 	if len(snapshots) > 0 || len(response.RawResponsesOutputItems) > 0 {
 		if response.ProviderExtensions == nil {
@@ -517,7 +523,7 @@ func writeFinalBlock(block *aggregatedStreamBlock) error {
 }
 
 func mergeStreamFields(previous, next ProtocolFields) ProtocolFields {
-	fields := cloneProtocolFields(previous)
+	fields := previous
 	if fields == nil {
 		fields = make(ProtocolFields)
 	}
@@ -528,7 +534,10 @@ func mergeStreamFields(previous, next ProtocolFields) ProtocolFields {
 }
 
 func mergeStreamItems(previous, next []ProtocolItem) []ProtocolItem {
-	items := cloneProtocolItems(previous)
+	if len(next) == 0 {
+		return previous
+	}
+	items := previous
 	for _, item := range next {
 		position := -1
 		identity := streamItemID(item.Raw)
@@ -541,11 +550,11 @@ func mergeStreamItems(previous, next []ProtocolItem) []ProtocolItem {
 				break
 			}
 		}
-		copy := cloneProtocolItems([]ProtocolItem{item})[0]
+		item.Raw = cloneRawMessage(item.Raw)
 		if position >= 0 {
-			items[position] = copy
+			items[position] = item
 		} else {
-			items = append(items, copy)
+			items = append(items, item)
 		}
 	}
 	sort.SliceStable(items, func(left, right int) bool { return items[left].Position < items[right].Position })
@@ -562,36 +571,44 @@ func streamItemID(raw json.RawMessage) string {
 	return header.ID
 }
 
-func mergeStreamExtensions(previous, next *ProviderExtensions) *ProviderExtensions {
-	if previous == nil {
+// The destination is owned by the accumulator. Copy incoming values only,
+// including provider fields that may refer to a decoder's input buffer.
+func mergeStreamExtensions(result, next *ProviderExtensions) *ProviderExtensions {
+	if result == nil {
 		return CloneProviderExtensions(next)
 	}
 	if next == nil {
-		return CloneProviderExtensions(previous)
+		return result
 	}
-	result := CloneProviderExtensions(previous)
-	incoming := CloneProviderExtensions(next)
 	mergeProtocol := func(destination **ProtocolExtension, source *ProtocolExtension) {
 		if source == nil {
 			return
 		}
 		if *destination == nil {
-			*destination = source
+			*destination = cloneProtocolExtension(source)
 			return
 		}
 		(*destination).Fields = mergeStreamFields((*destination).Fields, source.Fields)
 		(*destination).Items = mergeStreamItems((*destination).Items, source.Items)
 	}
-	mergeProtocol(&result.OpenAIChat, incoming.OpenAIChat)
-	mergeProtocol(&result.OpenAIResponses, incoming.OpenAIResponses)
+	mergeProtocol(&result.OpenAIChat, next.OpenAIChat)
+	mergeProtocol(&result.OpenAIResponses, next.OpenAIResponses)
+	// The protocol maps above already own their values. Do not clone the
+	// whole map again just to replace the last stream_frame on every delta.
+	rest := *next
+	rest.OpenAIChat, rest.OpenAIResponses = nil, nil
+	if rest == (ProviderExtensions{}) {
+		return result
+	}
+	incoming := CloneProviderExtensions(&rest)
 	if incoming.Anthropic != nil {
 		if result.Anthropic == nil {
 			result.Anthropic = incoming.Anthropic
 		} else {
-			fields := mergeStreamFields(result.Anthropic.Fields, incoming.Anthropic.Fields)
-			items := mergeStreamItems(result.Anthropic.Items, incoming.Anthropic.Items)
+			result.Anthropic.Fields = mergeStreamFields(result.Anthropic.Fields, incoming.Anthropic.Fields)
+			result.Anthropic.Items = mergeStreamItems(result.Anthropic.Items, incoming.Anthropic.Items)
+			incoming.Anthropic.Fields, incoming.Anthropic.Items = nil, nil
 			mergeAnthropicExtension(result.Anthropic, incoming.Anthropic)
-			result.Anthropic.Fields, result.Anthropic.Items = fields, items
 		}
 	}
 	if incoming.OpenAI != nil {

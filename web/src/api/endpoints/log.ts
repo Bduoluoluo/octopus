@@ -360,7 +360,7 @@ export function useLogs(options: UseLogsOptions = {}) {
                 const { token } = await apiClient.get<{ token: string }>('/api/v1/log/stream-token');
                 if (cancelled) return;
 
-                const eventSource = new EventSource(`${API_BASE_URL}/api/v1/log/stream?token=${token}`);
+                const eventSource = new EventSource(`${API_BASE_URL}/api/v1/log/stream?token=${token}&include_content=false`);
                 eventSourceRef.current = eventSource;
 
                 eventSource.onopen = () => {

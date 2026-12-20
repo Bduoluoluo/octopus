@@ -29,14 +29,13 @@ func bindWSResponseConn(responseID, connID string, ttl time.Duration) {
 	}
 	now := time.Now()
 	wsResponseConnState.mu.Lock()
-	pruneExpiredWSResponseConnBindingsLocked(now)
 	wsResponseConnState.bindings[responseID] = wsResponseConnBinding{connID: connID, expiresAt: now.Add(ttl)}
 	wsResponseConnState.mu.Unlock()
 }
 
-// pruneExpiredWSResponseConnBindingsLocked deletes any binding whose expiresAt
-// has passed. Must be called with wsResponseConnState.mu held for writing.
-func pruneExpiredWSResponseConnBindingsLocked(now time.Time) {
+func pruneExpiredWSResponseConnBindings(now time.Time) {
+	wsResponseConnState.mu.Lock()
+	defer wsResponseConnState.mu.Unlock()
 	for id, b := range wsResponseConnState.bindings {
 		if !b.expiresAt.IsZero() && now.After(b.expiresAt) {
 			delete(wsResponseConnState.bindings, id)

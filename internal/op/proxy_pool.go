@@ -13,7 +13,6 @@ import (
 	"github.com/xuanli27/octopus/internal/db"
 	"github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/utils/cache"
-	"golang.org/x/net/proxy"
 )
 
 const defaultProxyTestURL = "https://api.openai.com/v1/models"
@@ -358,32 +357,23 @@ func proxyTestIPDisallowed(ip net.IP) bool {
 	return ip.IsPrivate()
 }
 
-func newProxyTestHTTPClient(proxyURLStr string) (*http.Client, error) {
-	transport, ok := http.DefaultTransport.(*http.Transport)
+// NewProxyTransport shares URL validation and proxy handling with the proxy
+// tester. The standard transport handles SOCKS5 authentication and cancellation.
+func NewProxyTransport(rawURL string) (*http.Transport, error) {
+	proxyURL, err := model.ParseProxyURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL.Scheme == "socks" {
+		proxyURL.Scheme = "socks5"
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, fmt.Errorf("default transport is not *http.Transport")
 	}
-	cloned := transport.Clone()
-	proxyURL, err := url.Parse(proxyURLStr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy url: %w", err)
-	}
-	switch proxyURL.Scheme {
-	case "http", "https":
-		cloned.Proxy = http.ProxyURL(proxyURL)
-	case "socks", "socks5":
-		socksDialer, err := proxy.FromURL(proxyURL, proxy.Direct)
-		if err != nil {
-			return nil, fmt.Errorf("invalid socks proxy: %w", err)
-		}
-		cloned.Proxy = nil
-		cloned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return socksDialer.Dial(network, addr)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported proxy scheme: %s", proxyURL.Scheme)
-	}
-	return &http.Client{Transport: cloned}, nil
+	transport := base.Clone()
+	transport.Proxy = http.ProxyURL(proxyURL)
+	return transport, nil
 }
 
 func ProxyConfigurationTest(req model.ProxyTestRequest, ctx context.Context) (model.ProxyTestResult, error) {
@@ -413,16 +403,12 @@ func ProxyConfigurationTest(req model.ProxyTestRequest, ctx context.Context) (mo
 	if proxyURL == "" {
 		return model.ProxyTestResult{Success: false, Message: "proxy url is required"}, nil
 	}
-	normalizedProxyURL, err := model.NormalizeProxyURL(proxyURL)
+	transport, err := NewProxyTransport(proxyURL)
 	if err != nil {
 		return model.ProxyTestResult{Success: false, Message: err.Error()}, nil
 	}
-
-	httpClient, err := newProxyTestHTTPClient(normalizedProxyURL)
-	if err != nil {
-		return model.ProxyTestResult{Success: false, Message: err.Error()}, nil
-	}
-	httpClient.Timeout = 20 * time.Second
+	defer transport.CloseIdleConnections()
+	httpClient := &http.Client{Transport: transport, Timeout: 20 * time.Second}
 
 	start := time.Now()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)

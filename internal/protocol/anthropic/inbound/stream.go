@@ -18,16 +18,12 @@ type outputBlock struct {
 }
 
 func (i *MessagesInbound) ResetStream() {
-	inputToken := i.inputToken
-	*i = MessagesInbound{inputToken: inputToken}
+	*i = MessagesInbound{estimateInputTokens: i.estimateInputTokens}
 }
 
-func (i *MessagesInbound) TransformStreamEvents(ctx context.Context, events []model.StreamEvent) ([]byte, error) {
+func (i *MessagesInbound) validateStreamEvents(ctx context.Context, events []model.StreamEvent) error {
 	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(events) == 0 {
-		return nil, nil
+		return err
 	}
 	foreign := i.foreignStream
 	for _, event := range events {
@@ -35,13 +31,33 @@ func (i *MessagesInbound) TransformStreamEvents(ctx context.Context, events []mo
 	}
 	for _, event := range events {
 		if err := wire.ValidateStreamEvent(event, foreign); err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateSupplementalEvent(event); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	i.foreignStream = foreign
+	return nil
+}
+
+func (i *MessagesInbound) ObserveStreamEvents(ctx context.Context, events []model.StreamEvent) error {
+	if err := i.validateStreamEvents(ctx, events); err != nil {
+		return err
+	}
+	for _, event := range events {
+		i.streamAggregator.AddEvents([]model.StreamEvent{event})
+	}
+	return nil
+}
+
+func (i *MessagesInbound) TransformStreamEvents(ctx context.Context, events []model.StreamEvent) ([]byte, error) {
+	if err := i.validateStreamEvents(ctx, events); err != nil {
+		return nil, err
+	}
+	if len(events) == 0 {
+		return nil, nil
+	}
 	var expanded []model.StreamEvent
 	for _, event := range events {
 		if event.Message != nil && event.Message.Refusal != "" && (event.Kind == model.StreamEventKindMessageDelta || event.Kind == model.StreamEventKindMetadata) {
@@ -96,9 +112,11 @@ func (i *MessagesInbound) TransformStreamEvents(ctx context.Context, events []mo
 			return nil
 		}
 		i.hasStarted = true
-		usage := &Usage{InputTokens: i.inputToken, OutputTokens: 1}
+		usage := &Usage{OutputTokens: 1}
 		if i.pendingUsage != nil {
 			usage = i.convertUsage(i.pendingUsage)
+		} else if i.estimateInputTokens != nil {
+			usage.InputTokens = i.estimateInputTokens()
 		}
 		return emit(StreamEvent{Type: "message_start", Message: &StreamMessage{ID: i.messageID, Type: "message", Role: "assistant", Content: []MessageContentBlock{}, Model: i.modelName, Usage: usage}})
 	}
@@ -201,9 +219,7 @@ func (i *MessagesInbound) TransformStreamEvents(ctx context.Context, events []mo
 		return emit(StreamEvent{Type: "message_stop"})
 	}
 	for _, event := range events {
-		if stream := model.InternalResponseFromStreamEvents([]model.StreamEvent{event}); stream != nil && stream.Object != "[DONE]" {
-			i.streamAggregator.Add(stream)
-		}
+		i.streamAggregator.AddEvents([]model.StreamEvent{event})
 		if native, handled, err := i.restoreStreamFrame(event); err != nil {
 			return nil, err
 		} else if handled {

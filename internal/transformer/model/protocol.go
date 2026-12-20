@@ -165,6 +165,10 @@ func cloneProtocolValue(value reflect.Value) reflect.Value {
 			return reflect.Zero(value.Type())
 		}
 		cloned := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		if value.Type().Elem().Kind() == reflect.Uint8 {
+			reflect.Copy(cloned, value)
+			return cloned
+		}
 		for index := 0; index < value.Len(); index++ {
 			cloned.Index(index).Set(cloneProtocolValue(value.Index(index)))
 		}

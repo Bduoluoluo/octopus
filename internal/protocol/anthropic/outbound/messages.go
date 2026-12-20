@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/samber/lo"
 
 	anthropicModel "github.com/xuanli27/octopus/internal/protocol/anthropic"
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/compat"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/utils/log"
@@ -25,7 +25,6 @@ type MessageOutbound struct {
 	streamModel string
 	streamUsage *model.Usage
 	toolIndex   int
-	toolCalls   map[int]*model.ToolCall
 	initialized bool
 	blocks      map[int]*streamBlock
 	wireUsage   *anthropicModel.Usage
@@ -72,13 +71,12 @@ func (o *MessageOutbound) TransformRequest(ctx context.Context, request *model.I
 		return nil, fmt.Errorf("failed to marshal anthropic request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(body))
+	req, err := shared.NewJSONRequest(ctx, "", body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Set headers
-	req.Header.Set("Content-Type", "application/json")
 	// For streaming requests, Anthropic returns Server-Sent Events.
 	if request.Stream != nil && *request.Stream {
 		req.Header.Set("Accept", "text/event-stream")
@@ -120,22 +118,16 @@ func (o *MessageOutbound) TransformRequestRaw(ctx context.Context, rawBody []byt
 		return nil, fmt.Errorf("raw body is empty")
 	}
 	if strings.TrimSpace(modelName) != "" {
-		rewrittenBody, err := rewriteRawRequestModel(rawBody, modelName)
+		rewrittenBody, err := shared.RewriteRequestModel(rawBody, modelName)
 		if err != nil {
 			return nil, err
 		}
 		rawBody = rewrittenBody
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(rawBody))
+	req, err := shared.NewJSONRequest(ctx, "", rawBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.ContentLength = int64(len(rawBody))
-	bodyBytes := rawBody
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(bodyBytes)), nil
 	}
 
 	// 默认请求头：上层 copyHeaders 随后会用客户端真实值覆盖 Content-Type / Accept /
@@ -143,7 +135,6 @@ func (o *MessageOutbound) TransformRequestRaw(ctx context.Context, rawBody []byt
 	// 确保即使客户端未显式声明也能触发 prompt-caching / extended-cache-ttl 等缓存
 	// 相关 beta（参考 metapi headerUtils.mergeClaudeBetaHeader 的做法）。
 	// x-api-key 与 authorization 被 hop-by-hop 过滤，因此上游密钥不会被客户端覆盖。
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("anthropic-beta", DefaultAnthropicPassthroughBeta)
@@ -162,131 +153,12 @@ func (o *MessageOutbound) TransformRequestRaw(ctx context.Context, rawBody []byt
 	return req, nil
 }
 
-// rewriteRawRequestModel 仅替换顶层 "model" 字段的 JSON 字符串值，保持其他字节原封不动，
-// 以保留 Anthropic prompt cache 所依赖的字节级稳定性（字段顺序、空白、数字编码都会影响上游 hash）。
-// 找不到顶层 model 字段时退回整体 unmarshal/marshal。嵌套对象里的 "model" 不会被误伤。
-func rewriteRawRequestModel(rawBody []byte, modelName string) ([]byte, error) {
-	modelName = strings.TrimSpace(modelName)
-	valueStart, valueEnd, ok := findTopLevelStringField(rawBody, "model")
-	if ok {
-		encoded, err := json.Marshal(modelName)
-		if err != nil {
-			return nil, fmt.Errorf("failed to encode model value: %w", err)
-		}
-		result := make([]byte, 0, len(rawBody)-(valueEnd-valueStart)+len(encoded))
-		result = append(result, rawBody[:valueStart]...)
-		result = append(result, encoded...)
-		result = append(result, rawBody[valueEnd:]...)
-		return result, nil
-	}
-
-	// fallback：顶层没有 model 字段（理论上不该发生，Anthropic 请求必填）；保持旧行为。
-	var payload map[string]any
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		return nil, fmt.Errorf("failed to decode raw anthropic request: %w", err)
-	}
-	payload["model"] = modelName
-	rewrittenBody, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode raw anthropic request: %w", err)
-	}
-	return rewrittenBody, nil
-}
-
-// findTopLevelStringField 在顶层 JSON 对象中定位指定字符串字段的 value 字节范围
-// （含首尾引号）。只匹配深度为 1 的 key，避免命中嵌套对象中的同名字段。
-// 返回 value 的起止字节 offset 以及是否命中。
-func findTopLevelStringField(raw []byte, field string) (int, int, bool) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-
-	tok, err := dec.Token()
-	if err != nil {
-		return 0, 0, false
-	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return 0, 0, false
-	}
-
-	depth := 1
-	expectKey := true
-	var currentKey string
-
-	for dec.More() || depth > 0 {
-		tok, err = dec.Token()
-		if err != nil {
-			return 0, 0, false
-		}
-
-		switch v := tok.(type) {
-		case json.Delim:
-			switch v {
-			case '{', '[':
-				depth++
-				expectKey = false
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return 0, 0, false
-				}
-				expectKey = (v == '}') && depth == 1
-			}
-		case string:
-			if depth == 1 && expectKey {
-				currentKey = v
-				expectKey = false
-			} else {
-				if depth == 1 && currentKey == field {
-					// dec.InputOffset() 指向 value token 结束后的位置，
-					// 对字符串值而言即闭合引号之后的 offset。
-					valueEnd := int(dec.InputOffset())
-					valueStart := findPrecedingStringStart(raw, valueEnd-1)
-					if valueStart >= 0 {
-						return valueStart, valueEnd, true
-					}
-					return 0, 0, false
-				}
-				if depth == 1 {
-					expectKey = true
-				}
-			}
-		default:
-			if depth == 1 {
-				expectKey = true
-			}
-		}
-	}
-	return 0, 0, false
-}
-
-// findPrecedingStringStart 给定字符串 value 闭合引号的 offset，回溯找到起始引号位置。
-func findPrecedingStringStart(raw []byte, closingQuoteIdx int) int {
-	if closingQuoteIdx < 0 || closingQuoteIdx >= len(raw) || raw[closingQuoteIdx] != '"' {
-		return -1
-	}
-	escaped := false
-	for i := closingQuoteIdx - 1; i >= 0; i-- {
-		if raw[i] == '"' {
-			// 检查是否被奇数个反斜杠转义
-			backslashes := 0
-			for j := i - 1; j >= 0 && raw[j] == '\\'; j-- {
-				backslashes++
-			}
-			if backslashes%2 == 0 {
-				_ = escaped
-				return i
-			}
-		}
-	}
-	return -1
-}
-
 func (o *MessageOutbound) TransformResponse(ctx context.Context, response *http.Response) (*model.InternalLLMResponse, error) {
 	if response == nil {
 		return nil, fmt.Errorf("response is nil")
 	}
 
-	body, err := io.ReadAll(response.Body)
+	body, err := shared.ReadBody(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}

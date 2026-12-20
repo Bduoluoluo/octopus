@@ -577,7 +577,8 @@ func statsRefreshCache(ctx context.Context) error {
 	}
 
 	var loadedHourly []model.StatsHourly
-	result = dbConn.Find(&loadedHourly)
+	// 旧版把午夜的 0 当作自动生成的主键，只读取当天有效的 24 个时段。
+	result = dbConn.Where("hour BETWEEN ? AND ? AND date = ?", 0, 23, today).Find(&loadedHourly)
 	if result.Error != nil {
 		return fmt.Errorf("failed to get hourly stats: %v", result.Error)
 	}

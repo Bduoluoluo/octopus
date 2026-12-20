@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
@@ -45,14 +45,7 @@ func mergeUnknownFields(body []byte, original model.ProtocolFields, source any) 
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return nil, err
 	}
-	known := make(map[string]bool)
-	typeOf := reflect.TypeOf(source)
-	for index := 0; index < typeOf.NumField(); index++ {
-		key := strings.Split(typeOf.Field(index).Tag.Get("json"), ",")[0]
-		if key != "-" {
-			known[key] = true
-		}
-	}
+	known := shared.JSONFieldNames(source)
 	for key, value := range original {
 		if !known[key] {
 			fields[key] = append(json.RawMessage(nil), value...)

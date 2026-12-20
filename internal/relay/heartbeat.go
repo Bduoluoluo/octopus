@@ -4,182 +4,120 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	dbmodel "github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	"github.com/xuanli27/octopus/internal/utils/log"
 	"github.com/xuanli27/octopus/internal/utils/safe"
-	"github.com/gin-gonic/gin"
 )
 
 type earlyHeartbeat struct {
-	c        *gin.Context
-	interval time.Duration
-	delay    time.Duration
-	enabled  bool
-
-	mu      sync.Mutex
-	handed  atomic.Bool
-	stopped atomic.Bool
-	cancel  context.CancelFunc
-	done    chan struct{}
-
+	cancel    context.CancelFunc
+	done      chan struct{}
 	headerSet atomic.Bool
 }
 
 func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
-	h := &earlyHeartbeat{c: c, done: make(chan struct{})}
-
-	interval, intervalErr := op.SettingGetInt(dbmodel.SettingKeySSEHeartbeatInterval)
-	delay, delayErr := op.SettingGetInt(dbmodel.SettingKeySSEPreStreamHeartbeatDelay)
-	if intervalErr != nil || delayErr != nil || interval <= 0 || delay <= 0 || !isStream || c == nil {
-		close(h.done)
-		h.handed.Store(true)
-		h.stopped.Store(true)
-		return h
+	if !isStream || c == nil {
+		return nil
 	}
-	h.enabled = true
-	h.interval = time.Duration(interval) * time.Second
-	h.delay = time.Duration(delay) * time.Second
+	interval := streamHeartbeatInterval()
+	delay, err := op.SettingGetInt(dbmodel.SettingKeySSEPreStreamHeartbeatDelay)
+	if err != nil || interval <= 0 || delay <= 0 {
+		return nil
+	}
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
-	h.cancel = cancel
-
+	h := &earlyHeartbeat{cancel: cancel, done: make(chan struct{})}
 	safe.Go("relay-early-heartbeat", func() {
 		defer close(h.done)
-		timer := time.NewTimer(h.delay)
+		timer := time.NewTimer(time.Duration(delay) * time.Second)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
+		if ctx.Err() != nil {
+			return
+		}
 
-		if h.handed.Load() || h.stopped.Load() {
-			return
-		}
-		h.mu.Lock()
-		if h.handed.Load() || h.stopped.Load() {
-			h.mu.Unlock()
-			return
-		}
-		h.writeSSEHeaderLocked()
-		if err := h.writeHeartbeatLocked(); err != nil {
-			log.Debugf("early heartbeat initial write failed: %v", err)
-			h.mu.Unlock()
-			return
-		}
-		h.mu.Unlock()
-
-		ticker := time.NewTicker(h.interval)
+		// This goroutine owns the writer until Hand or Stop has returned.
+		w := c.Writer
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		h.headerSet.Store(true)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
+			if err := writeSSEHeartbeat(w); err != nil {
+				log.Debugf("early heartbeat write failed: %v", err)
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if h.handed.Load() || h.stopped.Load() {
+				if ctx.Err() != nil {
 					return
 				}
-				h.mu.Lock()
-				if h.handed.Load() || h.stopped.Load() {
-					h.mu.Unlock()
-					return
-				}
-				if err := h.writeHeartbeatLocked(); err != nil {
-					log.Debugf("early heartbeat write failed: %v", err)
-					h.mu.Unlock()
-					return
-				}
-				h.mu.Unlock()
 			}
 		}
 	})
 	return h
 }
 
-func (h *earlyHeartbeat) writeSSEHeaderLocked() {
-	if !h.headerSet.CompareAndSwap(false, true) {
-		return
-	}
-	w := h.c.Writer
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	w.Flush()
-}
-
-func (h *earlyHeartbeat) writeHeartbeatLocked() error {
-	if _, err := h.c.Writer.Write([]byte(":\n\n")); err != nil {
-		return err
-	}
-	h.c.Writer.Flush()
-	return nil
-}
-
 func (h *earlyHeartbeat) Hand() {
-	if h == nil {
-		return
-	}
-	if !h.handed.CompareAndSwap(false, true) {
-		return
-	}
-	if h.cancel != nil {
-		h.cancel()
-	}
-	<-h.done
+	h.Stop()
 }
 
 func (h *earlyHeartbeat) Stop() {
 	if h == nil {
 		return
 	}
-	h.stopped.Store(true)
-	if !h.handed.CompareAndSwap(false, true) {
-		<-h.done
-		return
-	}
-	if h.cancel != nil {
-		h.cancel()
-	}
+	h.cancel()
 	<-h.done
 }
 
 func (h *earlyHeartbeat) HeaderWritten() bool {
-	if h == nil {
-		return false
-	}
-	return h.headerSet.Load()
+	return h != nil && h.headerSet.Load()
 }
 
-func (h *earlyHeartbeat) WriteSSEError(statusCode int, message string) {
-	if h == nil || h.c == nil {
+func (h *earlyHeartbeat) FlushOrError(c *gin.Context, statusCode int, message string) {
+	// Wait before choosing the response format. The first heartbeat could
+	// otherwise commit SSE while we are writing a JSON error.
+	h.Stop()
+	w := c.Writer
+	headers := w.Header()
+	sse := strings.HasPrefix(headers.Get("Content-Type"), "text/event-stream")
+	if !w.Written() || !sse {
+		// The stream processor prepares headers before receiving the first
+		// event. A failed attempt can still return an ordinary HTTP error.
+		if sse {
+			headers.Del("Content-Type")
+			headers.Del("Cache-Control")
+			headers.Del("Connection")
+			headers.Del("X-Accel-Buffering")
+		}
+		resp.Error(c, statusCode, message)
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"code":    statusCode,
 		"message": message,
 	})
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, _ = h.c.Writer.Write([]byte("event: error\ndata: "))
-	_, _ = h.c.Writer.Write(payload)
-	_, _ = h.c.Writer.Write([]byte("\n\n"))
-	h.c.Writer.Flush()
-}
-
-func (h *earlyHeartbeat) FlushOrError(c *gin.Context, statusCode int, message string) {
-	if h != nil && h.HeaderWritten() {
-		h.WriteSSEError(statusCode, message)
-		return
-	}
-	resp.Error(c, statusCode, message)
+	_, _ = w.WriteString("event: error\ndata: ")
+	_, _ = w.Write(payload)
+	_, _ = w.WriteString("\n\n")
+	w.Flush()
 }
 
 type streamHeartbeatWriter interface {
@@ -211,4 +149,3 @@ func writeSSEHeartbeat(writer streamHeartbeatWriter) error {
 	writer.Flush()
 	return nil
 }
-

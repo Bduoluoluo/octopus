@@ -1,9 +1,8 @@
 package relay
 
 import (
-	"fmt"
+	"maps"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/xuanli27/octopus/internal/relay/balancer"
@@ -14,84 +13,39 @@ type wsConversationStateEntry struct {
 	expiresAt time.Time
 }
 
-var wsConversationStore sync.Map // key: apiKeyID:requestModel:downstreamSessionID -> *wsConversationStateEntry
+// Each downstream connection processes one turn at a time. Its histories are
+// private to that message loop and become unreachable when the socket closes.
+type wsConversationHistory map[string]wsConversationStateEntry
 
-func wsConversationStateKey(apiKeyID int, requestModel, downstreamSessionID string) string {
-	return fmt.Sprintf("%d:%s:%s", apiKeyID, strings.TrimSpace(requestModel), strings.TrimSpace(downstreamSessionID))
+func (history wsConversationHistory) save(requestModel string, state *wsConversationState, ttl time.Duration) {
+	requestModel = strings.TrimSpace(requestModel)
+	if requestModel == "" || state == nil {
+		return
+	}
+	now := time.Now()
+	maps.DeleteFunc(history, func(_ string, entry wsConversationStateEntry) bool {
+		return !now.Before(entry.expiresAt)
+	})
+	history[requestModel] = wsConversationStateEntry{state: state, expiresAt: now.Add(ttl)}
 }
 
-func loadWSConversationState(apiKeyID int, requestModel, downstreamSessionID string) *wsConversationState {
+func (history wsConversationHistory) resolve(requestModel string, localState *wsConversationState, allowRestore bool) *wsConversationState {
 	requestModel = strings.TrimSpace(requestModel)
-	downstreamSessionID = strings.TrimSpace(downstreamSessionID)
-	if requestModel == "" || downstreamSessionID == "" {
+	if requestModel == "" || localState.MatchesRequestModel(requestModel) {
+		return localState
+	}
+	if !allowRestore {
 		return nil
 	}
-
-	v, ok := wsConversationStore.Load(wsConversationStateKey(apiKeyID, requestModel, downstreamSessionID))
+	entry, ok := history[requestModel]
 	if !ok {
 		return nil
 	}
-
-	entry, ok := v.(*wsConversationStateEntry)
-	if !ok || entry == nil || entry.state == nil {
-		wsConversationStore.Delete(wsConversationStateKey(apiKeyID, requestModel, downstreamSessionID))
+	if !time.Now().Before(entry.expiresAt) {
+		delete(history, requestModel)
 		return nil
 	}
-	if !entry.expiresAt.IsZero() && time.Now().After(entry.expiresAt) {
-		wsConversationStore.Delete(wsConversationStateKey(apiKeyID, requestModel, downstreamSessionID))
-		return nil
-	}
-
 	return cloneWSConversationState(entry.state)
-}
-
-func storeWSConversationState(apiKeyID int, requestModel string, state *wsConversationState, ttl time.Duration) {
-	requestModel = strings.TrimSpace(requestModel)
-	downstreamSessionID := ""
-	if state != nil {
-		downstreamSessionID = strings.TrimSpace(state.DownstreamSessionID)
-	}
-	if requestModel == "" || state == nil || downstreamSessionID == "" {
-		return
-	}
-	if ttl <= 0 {
-		ttl = wsClientMaxAge
-	}
-
-	cloned := cloneWSConversationState(state)
-	if cloned == nil {
-		return
-	}
-	cloned.RequestModel = requestModel
-
-	wsConversationStore.Store(wsConversationStateKey(apiKeyID, requestModel, downstreamSessionID), &wsConversationStateEntry{
-		state:     cloned,
-		expiresAt: time.Now().Add(ttl),
-	})
-}
-
-func deleteWSConversationState(apiKeyID int, requestModel, downstreamSessionID string) {
-	requestModel = strings.TrimSpace(requestModel)
-	downstreamSessionID = strings.TrimSpace(downstreamSessionID)
-	if requestModel == "" || downstreamSessionID == "" {
-		return
-	}
-	wsConversationStore.Delete(wsConversationStateKey(apiKeyID, requestModel, downstreamSessionID))
-}
-
-func resolveWSConversationState(apiKeyID int, requestModel string, localState *wsConversationState, allowStoredRestore bool, downstreamSessionID string) *wsConversationState {
-	requestModel = strings.TrimSpace(requestModel)
-	downstreamSessionID = strings.TrimSpace(downstreamSessionID)
-	if requestModel == "" {
-		return localState
-	}
-	if localState != nil && localState.MatchesRequestModel(requestModel) {
-		return localState
-	}
-	if !allowStoredRestore {
-		return nil
-	}
-	return loadWSConversationState(apiKeyID, requestModel, downstreamSessionID)
 }
 
 func wsConversationStateToSticky(state *wsConversationState) *balancer.SessionEntry {
@@ -106,16 +60,8 @@ func wsConversationStateToSticky(state *wsConversationState) *balancer.SessionEn
 }
 
 func wsConversationStateTTL(sessionKeepTimeSec int) time.Duration {
-	if sessionKeepTimeSec <= 0 {
+	if sessionKeepTimeSec <= 0 || sessionKeepTimeSec >= int(wsClientMaxAge/time.Second) {
 		return wsClientMaxAge
 	}
-	ttl := time.Duration(sessionKeepTimeSec) * time.Second
-	if ttl > wsClientMaxAge {
-		return wsClientMaxAge
-	}
-	return ttl
-}
-
-func resetWSConversationStateStore() {
-	wsConversationStore = sync.Map{}
+	return time.Duration(sessionKeepTimeSec) * time.Second
 }

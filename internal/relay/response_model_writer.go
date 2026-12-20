@@ -17,10 +17,16 @@ type responseModelWriter struct {
 	captureKey   bool
 	captureModel bool
 	pending      []byte
+	output       []byte
 }
 
 func (writer *responseModelWriter) Write(data []byte) (int, error) {
-	output := make([]byte, 0, len(data)+len(writer.model))
+	// Reuse the output buffer for fragmented reads without retaining a
+	// whole image when the caller supplies one large chunk.
+	output := writer.output[:0]
+	if cap(output) < len(data) {
+		output = make([]byte, 0, len(data)+len(writer.model))
+	}
 	for _, char := range data {
 		if writer.inString {
 			capturing := writer.captureKey || writer.captureModel
@@ -90,6 +96,9 @@ func (writer *responseModelWriter) Write(data []byte) (int, error) {
 			writer.modelNext = false
 		}
 	}
+	if cap(output) <= 64*1024 {
+		writer.output = output[:0]
+	}
 	if len(output) > 0 {
 		count, err := writer.destination.Write(output)
 		if err != nil {
@@ -103,6 +112,7 @@ func (writer *responseModelWriter) Write(data []byte) (int, error) {
 }
 
 func (writer *responseModelWriter) finish() error {
+	writer.output = nil
 	if len(writer.pending) == 0 {
 		return nil
 	}

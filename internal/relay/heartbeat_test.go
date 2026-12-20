@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	dbmodel "github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
-	"github.com/gin-gonic/gin"
 )
 
 func newTestGinContext(t *testing.T) (*gin.Context, *httptest.ResponseRecorder) {
@@ -95,9 +95,9 @@ func TestStartEarlyHeartbeat_DoesNotWriteBeforeDelay(t *testing.T) {
 
 	c, w := newTestGinContext(t)
 	hb := startEarlyHeartbeat(c, true)
-	defer hb.Stop()
 
 	time.Sleep(100 * time.Millisecond)
+	hb.Stop()
 	if hb.HeaderWritten() {
 		t.Fatal("heartbeat must not write SSE header before delay")
 	}
@@ -112,9 +112,10 @@ func TestEarlyHeartbeat_DelayedFirstHeartbeat(t *testing.T) {
 
 	c, w := newTestGinContext(t)
 	hb := startEarlyHeartbeat(c, true)
-	defer hb.Stop()
 
 	time.Sleep(1200 * time.Millisecond)
+	// Join the writer before inspecting the recorder's headers and buffer.
+	hb.Stop()
 	if !hb.HeaderWritten() {
 		t.Fatal("expected SSE header after delay")
 	}
@@ -219,6 +220,47 @@ func TestEarlyHeartbeat_FlushOrError_JSONPath(t *testing.T) {
 	}
 	if got := w.Header().Get("Content-Type"); !strings.Contains(got, "application/json") {
 		t.Fatalf("expected JSON Content-Type, got %q", got)
+	}
+}
+
+func TestEarlyHeartbeatErrorTakesOverWriter(t *testing.T) {
+	setupRelayTestDB(t)
+	setHeartbeatSettings(t, "1", "60")
+	c, w := newTestGinContext(t)
+	hb := startEarlyHeartbeat(c, true)
+	defer hb.Stop()
+	hb.FlushOrError(c, http.StatusBadGateway, "channel failed")
+	select {
+	case <-hb.done:
+	default:
+		t.Fatal("error returned while the heartbeat could still write")
+	}
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("error before the first heartbeat should be JSON, got %d %v", w.Code, w.Header())
+	}
+}
+
+func TestStreamErrorHonorsCommittedHeaders(t *testing.T) {
+	// The stream processor can prepare SSE headers or send a comment even
+	// when the early heartbeat is disabled.
+	for _, committed := range []bool{false, true} {
+		c, w := newTestGinContext(t)
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("X-Accel-Buffering", "no")
+		if committed {
+			if err := writeSSEHeartbeat(c.Writer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var hb *earlyHeartbeat
+		hb.FlushOrError(c, http.StatusBadGateway, "channel failed")
+		if committed {
+			if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), ":\n\nevent: error\ndata: ") {
+				t.Fatalf("expected an SSE error after the comment, got %d %q", w.Code, w.Body.String())
+			}
+		} else if w.Code != http.StatusBadGateway || !strings.Contains(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("X-Accel-Buffering") != "" {
+			t.Fatalf("failed stream left uncommitted SSE headers: %d %v", w.Code, w.Header())
+		}
 	}
 }
 

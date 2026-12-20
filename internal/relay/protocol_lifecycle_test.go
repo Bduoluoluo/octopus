@@ -13,11 +13,49 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/tmaxmax/go-sse"
 	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/transformer/inbound"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/transformer/outbound"
 )
+
+func TestSingleLineSSEMatchesFullParser(t *testing.T) {
+	for _, raw := range []string{
+		"data: hello\n\n", "data:\n\n", "event: delta\r\ndata:  text\r\n\r\n",
+		"event:delta\ndata:hello\n\n", "data:first\ndata:second\n\n",
+		": keepalive\n\n", "id: 1\nevent: delta\ndata: text\n\n",
+		"data: one\n\ndata: two\n\n", "data: partial", "data: left\rdata: right\n\n",
+	} {
+		var want []sse.Event
+		var wantErr error
+		for event, err := range sse.Read(strings.NewReader(raw), nil) {
+			if err != nil {
+				wantErr = err
+				break
+			}
+			want = append(want, event)
+		}
+		count := 0
+		var gotErr error
+		for frame, err := range streamFrames([]byte(raw)) {
+			if err != nil {
+				gotErr = err
+				break
+			}
+			if count >= len(want) || frame.Event != want[count].Type || frame.ID != want[count].LastEventID || string(frame.Data) != want[count].Data {
+				t.Fatalf("frame %q decoded as %+v, err=%v, want %+v", raw, frame, err, want)
+			}
+			count++
+		}
+		if !errors.Is(gotErr, wantErr) {
+			t.Fatalf("frame %q error=%v, want %v", raw, gotErr, wantErr)
+		}
+		if count != len(want) {
+			t.Fatalf("frame %q yielded %d events, want %d", raw, count, len(want))
+		}
+	}
+}
 
 type lifecycleOutbound struct {
 	model.Outbound
@@ -129,7 +167,7 @@ func runLifecycleSSE(attempt *relayAttempt, ctx context.Context, response *http.
 	if passthrough {
 		return attempt.handleStreamResponsePassthroughV2(ctx, response, model.PassthroughConfig{
 			CollectMetrics: true,
-			TerminalEvents: responsesPassthroughTerminalEvents,
+			TerminalEvents: map[string]struct{}{"response.completed": {}},
 		})
 	}
 	return attempt.handleStreamResponseV2(ctx, response)
@@ -268,7 +306,7 @@ func TestProtocolLifecycleSidecarCancelDoesNotReplay(t *testing.T) {
 func TestProtocolLifecycleWSJSONUsesFrame(t *testing.T) {
 	attempt, decoder, encoder := newLifecycleAttempt(t)
 	data := `{"type":"response.output_text.delta","delta":"hello"}`
-	if _, err := attempt.transformStreamData(context.Background(), data); err != nil {
+	if _, err := attempt.transformStreamData(context.Background(), []byte(data)); err != nil {
 		t.Fatal(err)
 	}
 	if len(decoder.frames) != 1 || string(decoder.frames[0].Data) != data || decoder.frames[0].Event != "" || decoder.frames[0].ID != "" || decoder.legacyCalls != 0 || len(encoder.events) != 2 {

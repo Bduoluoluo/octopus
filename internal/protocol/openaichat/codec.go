@@ -106,6 +106,10 @@ func DecodeResponse(body []byte) (*model.InternalLLMResponse, error) {
 	if err := parseStreamError(model.StreamFrame{Data: body}); err != nil {
 		return nil, err
 	}
+	return decodeResponseBody(body)
+}
+
+func decodeResponseBody(body []byte) (*model.InternalLLMResponse, error) {
 	var response Response
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, err

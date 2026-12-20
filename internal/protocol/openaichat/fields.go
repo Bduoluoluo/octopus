@@ -1,11 +1,9 @@
 package openaichat
 
 import (
-	"bytes"
 	"encoding/json"
-	"reflect"
-	"strings"
 
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
@@ -40,14 +38,17 @@ func decodeFields(data []byte, target any) (model.ProtocolFields, error) {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return nil, err
 	}
-	shape := reflect.TypeOf(target).Elem()
-	for index := 0; index < shape.NumField(); index++ {
-		name := strings.Split(shape.Field(index).Tag.Get("json"), ",")[0]
-		if !bytes.Equal(bytes.TrimSpace(fields[name]), []byte("null")) {
+	return extraFields(target, fields), nil
+}
+
+func extraFields(target any, fields model.ProtocolFields) model.ProtocolFields {
+	known := shared.JSONFieldNames(target)
+	for name, raw := range fields {
+		if known[name] && !shared.IsNull(raw) {
 			delete(fields, name)
 		}
 	}
-	return fields, nil
+	return fields
 }
 
 func encodeFields(value any, extra model.ProtocolFields) ([]byte, error) {
@@ -193,12 +194,11 @@ func (value *Response) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
-	fields, err := decodeFields(data, &decoded)
-	if err != nil {
+	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	*value = Response(decoded)
-	value.Fields = fields
+	value.Fields = extraFields(&decoded, envelope)
 	if len(preservedError) > 0 {
 		value.Fields["error"] = preservedError
 	}

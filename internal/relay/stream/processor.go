@@ -64,6 +64,7 @@ type StreamConfig struct {
 	// Passthrough-specific
 	BufferRawStream bool                // Enable raw stream buffering for metrics
 	TerminalEvents  map[string]struct{} // Protocol terminal events for early completion
+	TerminalSeen    func() bool         // A framed transform can track completion without buffering.
 }
 
 // StreamProcessor unifies all stream handling logic.
@@ -117,17 +118,23 @@ func (p *StreamProcessor) Run() error {
 
 	// Async read from source — use a derived context so we can unblock on any exit.
 	readCtx, readCancel := context.WithCancel(p.config.Context)
-	defer readCancel()
-	defer p.config.Source.Close()
 
 	type readResult struct {
 		data []byte
 		err  error
 	}
 	results := make(chan readResult, 1)
+	defer func() {
+		// Cancel any outstanding WS read and unblock HTTP body reads before
+		// the caller can inspect the reader or reuse the connection.
+		readCancel()
+		_ = p.config.Source.Close()
+		for range results {
+		}
+	}()
 	safe.Go("stream-processor-read", func() {
 		defer close(results)
-		for {
+		for readCtx.Err() == nil {
 			data, err := p.config.Source.ReadEvent(readCtx)
 			select {
 			case results <- readResult{data: data, err: err}:
@@ -164,6 +171,9 @@ func (p *StreamProcessor) Run() error {
 			}
 
 			if r.err != nil {
+				if p.config.Context.Err() != nil && (errors.Is(r.err, context.Canceled) || errors.Is(r.err, context.DeadlineExceeded)) {
+					return p.handleDisconnect()
+				}
 				if r.err == io.EOF {
 					if p.config.Context.Err() != nil {
 						return p.handleDisconnect()
@@ -245,6 +255,9 @@ func (p *StreamProcessor) writeHeartbeat() error {
 
 // handleDisconnect handles context cancellation or timeout.
 func (p *StreamProcessor) handleDisconnect() error {
+	if p.payloadWritten && p.config.TerminalSeen != nil && p.config.TerminalSeen() {
+		return p.finalize()
+	}
 	// Check for terminal events in buffered stream
 	if p.config.BufferRawStream && len(p.config.TerminalEvents) > 0 {
 		if p.streamReachedTerminal() {
@@ -257,7 +270,7 @@ func (p *StreamProcessor) handleDisconnect() error {
 	log.Debugf("client disconnected, stopping stream: written=%t first_token_seen=%t err=%v",
 		p.payloadWritten, !p.firstToken, err)
 
-	if p.config.BufferRawStream && p.rawBuffer.Len() > 0 {
+	if p.rawBuffer.Len() > 0 || (p.config.TerminalSeen != nil && p.payloadWritten) {
 		// Still call OnFinish to collect partial metrics
 		if p.config.OnFinish != nil {
 			_ = p.config.OnFinish(context.Background(), p.rawBuffer.Bytes())

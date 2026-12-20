@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/transformer/inbound"
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/transformer/outbound"
-	"github.com/gin-gonic/gin"
 )
 
 // Issue #65 Bug 2: a 200 SSE stream that ends without forwarding any payload
@@ -161,6 +161,21 @@ func TestHandleResponseRejectsEmptyBody(t *testing.T) {
 	}
 	if recorder.Body.Len() != 0 {
 		t.Fatalf("empty response must not be written to client, got %q", recorder.Body.String())
+	}
+}
+
+func TestHTTPPassthroughEmptySuccessCanRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	ra, recorder := newEmptyStreamTestAttempt(t, inbound.InboundTypeOpenAIResponse, transformerModel.APIFormatOpenAIResponse, outbound.OutboundTypeOpenAIResponse)
+	ra.channel = &model.Channel{Type: outbound.OutboundTypeOpenAIResponse, BaseUrls: []model.BaseUrl{{URL: server.URL}}}
+	ra.rawBody = []byte(`{"model":"gpt-4o","input":"hello"}`)
+	ra.internalRequest.Stream = boolPtr(false)
+	code, err := ra.forwardViaHTTP(context.Background())
+	if !errors.Is(err, ErrEmptyUpstreamResponse) || !isRetryableStatus(code) || recorder.Body.Len() != 0 {
+		t.Fatalf("empty 200 must allow retry: code=%d err=%v written=%d", code, err, recorder.Body.Len())
 	}
 }
 

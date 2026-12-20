@@ -144,22 +144,8 @@ func (s *Setting) Validate() error {
 		if s.Value == "" {
 			return nil
 		}
-		parsedURL, err := url.Parse(s.Value)
-		if err != nil {
-			return fmt.Errorf("proxy URL is invalid: %w", err)
-		}
-		validSchemes := map[string]bool{
-			"http":   true,
-			"https":  true,
-			"socks5": true,
-		}
-		if !validSchemes[parsedURL.Scheme] {
-			return fmt.Errorf("proxy URL scheme must be http, https, socks, or socks5")
-		}
-		if parsedURL.Host == "" {
-			return fmt.Errorf("proxy URL must have a host")
-		}
-		return nil
+		_, err := ParseProxyURL(s.Value)
+		return err
 	case SettingKeyApiBaseUrl:
 		if s.Value == "" {
 			return nil

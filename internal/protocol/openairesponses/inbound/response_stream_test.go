@@ -355,6 +355,37 @@ func TestStreamToolCallArgumentDeltaUsesStoredOutputIndex(t *testing.T) {
 	}
 }
 
+func TestInterleavedToolCallsKeepGeneratedItemIDs(t *testing.T) {
+	in := &ResponseInbound{}
+	chunks := in.handleToolCalls([]model.ToolCall{
+		{Index: 0, Type: "function", Function: model.FunctionCall{Name: "first", Arguments: "a"}},
+		{Index: 1, Type: "function", Function: model.FunctionCall{Name: "second", Arguments: "b"}},
+	})
+	chunks = append(chunks, in.handleToolCalls([]model.ToolCall{{Index: 0, Function: model.FunctionCall{Arguments: "c"}}})...)
+	chunks = append(chunks, in.closeCurrentOutputItem()...)
+	var ids [2]string
+	var arguments [2]string
+	for _, event := range parseSSEEvents(t, bytes.Join(chunks, nil)) {
+		index := event.OutputIndex
+		switch event.Type {
+		case "response.output_item.added":
+			ids[index] = event.Item.ID
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			if event.ItemID == nil || *event.ItemID != ids[index] {
+				t.Fatalf("output %d used a different item id for %s", index, event.Type)
+			}
+		case "response.output_item.done":
+			if event.Item.ID != ids[index] {
+				t.Fatalf("output %d changed item id on completion", index)
+			}
+			arguments[index] = event.Item.Arguments
+		}
+	}
+	if ids[0] == "" || ids[1] == "" || ids[0] == ids[1] || arguments != [2]string{"ac", "b"} {
+		t.Fatalf("ids=%v, arguments=%v", ids, arguments)
+	}
+}
+
 func TestTransformStreamEventsUnprovenSignatureRejected(t *testing.T) {
 	i := &ResponseInbound{}
 	ctx := context.Background()

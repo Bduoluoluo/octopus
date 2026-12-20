@@ -4,7 +4,23 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"time"
+
+	"github.com/xuanli27/octopus/internal/model"
 )
+
+func retryRounds(group *model.Group) int {
+	if !group.RetryEnabled {
+		return 1
+	}
+	if group.MaxRetries <= 0 {
+		return 3
+	}
+	return group.MaxRetries
+}
+
+func (result attemptResult) channelFailed() bool {
+	return !result.Success && !result.Written && !result.Canceled && !result.ResetConversation
+}
 
 // isRetryableStatus 判断 HTTP 状态码是否可重试
 // 429(限流)、503(服务不可用)、>=500(服务端错误)、0(连接错误) 可重试

@@ -80,7 +80,10 @@ func TestResetStreamPreservesInputEstimateOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inputToken := codec.inputToken
+	inputToken := codec.estimateInputTokens()
+	if inputToken <= 0 {
+		t.Fatal("expected a fallback input estimate")
+	}
 	_, err = codec.TransformStreamEvents(context.Background(), []model.StreamEvent{
 		{Kind: model.StreamEventKindMessageStart, ID: "old", Model: "old-model"},
 		{Kind: model.StreamEventKindTextDelta, Delta: &model.StreamDelta{Text: "old-text"}},
@@ -89,7 +92,7 @@ func TestResetStreamPreservesInputEstimateOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	codec.ResetStream()
-	if codec.inputToken != inputToken || codec.hasStarted || codec.blocks != nil || codec.pendingUsage != nil {
+	if codec.estimateInputTokens == nil || codec.estimateInputTokens() != inputToken || codec.hasStarted || codec.blocks != nil || codec.pendingUsage != nil {
 		t.Fatalf("unexpected reset state: %#v", codec)
 	}
 	output, err := codec.TransformStream(context.Background(), &model.InternalLLMResponse{ID: "new", Model: "new-model", Choices: []model.Choice{{Delta: &model.Message{Role: "assistant", Content: model.MessageContent{Content: stringPtr("new-text")}}}}})

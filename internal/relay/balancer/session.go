@@ -34,7 +34,7 @@ func GetSticky(apiKeyID int, requestModel string, ttl time.Duration) *SessionEnt
 
 	if time.Since(entry.Timestamp) > ttl {
 		// 过期，惰性清除
-		globalSession.Delete(key)
+		globalSession.CompareAndDelete(key, v)
 		return nil
 	}
 
@@ -59,20 +59,19 @@ func resetStickyByChannel(channelID int) {
 	globalSession.Range(func(key, value any) bool {
 		entry, ok := value.(*SessionEntry)
 		if ok && entry.ChannelID == channelID {
-			globalSession.Delete(key)
+			globalSession.CompareAndDelete(key, value)
 		}
 		return true
 	})
 }
 
-
 // StickySnapshot is a read-only sticky-session view for runtime dashboards.
 type StickySnapshot struct {
-	APIKeyID     int       `json:"api_key_id"`
-	RequestModel string    `json:"request_model"`
-	ChannelID    int       `json:"channel_id"`
-	ChannelKeyID int       `json:"channel_key_id"`
-	AgeMS        int64     `json:"age_ms"`
+	APIKeyID     int    `json:"api_key_id"`
+	RequestModel string `json:"request_model"`
+	ChannelID    int    `json:"channel_id"`
+	ChannelKeyID int    `json:"channel_key_id"`
+	AgeMS        int64  `json:"age_ms"`
 }
 
 // stickySnapshotMaxAge drops orphan sessions that no group still uses.
@@ -87,12 +86,12 @@ func ListStickySnapshots(channelID int) []StickySnapshot {
 	globalSession.Range(func(key, value any) bool {
 		entry, ok := value.(*SessionEntry)
 		if !ok || entry == nil {
-			globalSession.Delete(key)
+			globalSession.CompareAndDelete(key, value)
 			return true
 		}
 		age := now.Sub(entry.Timestamp)
 		if age > stickySnapshotMaxAge || age < 0 {
-			globalSession.Delete(key)
+			globalSession.CompareAndDelete(key, value)
 			return true
 		}
 		if channelID > 0 && entry.ChannelID != channelID {

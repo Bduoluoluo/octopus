@@ -27,10 +27,8 @@ func (s *RawSource) ReadEvent(ctx context.Context) ([]byte, error) {
 	buf := make([]byte, s.bufSize)
 	n, err := s.reader.Read(buf)
 	if n > 0 {
-		// Return a copy to avoid buffer reuse issues
-		chunk := make([]byte, n)
-		copy(chunk, buf[:n])
-		return chunk, nil
+		// The buffer belongs to this read only.
+		return buf[:n], nil
 	}
 	if err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,8 @@ const (
 	relayLogFlushInterval    = time.Second
 	relayLogQueueSize        = 5000
 	relayLogQueueBytes       = 64 << 20
+	relayLogRecentMaxBytes   = 8 << 20
+	relayLogStreamTokenTTL   = 5 * time.Minute
 	relayLogRecentMaxSize    = 100 // 最近日志缓存，用于实时查询/不落库模式
 	relayLogCleanupBatchSize = 1000
 	relayLogCleanupBatchWait = 30 * time.Millisecond
@@ -34,6 +37,7 @@ var relayLogPendingBytes int64
 var relayLogPendingLock sync.Mutex
 
 var relayLogRecent = make([]model.RelayLog, 0, relayLogRecentMaxSize)
+var relayLogRecentBytes int64
 var relayLogRecentLock sync.Mutex
 
 var relayLogFlushLock sync.Mutex
@@ -41,11 +45,13 @@ var relayLogFlushSignal = make(chan struct{}, 1)
 var relayLogDroppedTotal atomic.Uint64
 var relayLogLastDropWarn atomic.Int64
 
-var relayLogSubscribers = make(map[chan model.RelayLog]struct{})
+var relayLogSubscribers = make(map[chan model.RelayLog]bool) // include content
 var relayLogSubscribersLock sync.RWMutex
 
-var relayLogStreamTokens = make(map[string]struct{})
-var relayLogStreamTokensLock sync.RWMutex
+// A connection consumes its ticket once. A page closed before EventSource
+// connects must not leave a ticket in memory indefinitely.
+var relayLogStreamTokens = make(map[string]time.Time)
+var relayLogStreamTokensLock sync.Mutex
 
 func RelayLogStreamTokenCreate() (string, error) {
 	bytes := make([]byte, 32)
@@ -55,29 +61,36 @@ func RelayLogStreamTokenCreate() (string, error) {
 	token := hex.EncodeToString(bytes)
 
 	relayLogStreamTokensLock.Lock()
-	relayLogStreamTokens[token] = struct{}{}
+	relayLogStreamTokens[token] = time.Now().Add(relayLogStreamTokenTTL)
 	relayLogStreamTokensLock.Unlock()
 
 	return token, nil
 }
 
-func RelayLogStreamTokenVerify(token string) bool {
-	relayLogStreamTokensLock.RLock()
-	_, ok := relayLogStreamTokens[token]
-	relayLogStreamTokensLock.RUnlock()
-	return ok
+func RelayLogStreamTokenConsume(token string) bool {
+	relayLogStreamTokensLock.Lock()
+	defer relayLogStreamTokensLock.Unlock()
+	expiresAt, ok := relayLogStreamTokens[token]
+	delete(relayLogStreamTokens, token)
+	return ok && time.Now().Before(expiresAt)
 }
 
-func RelayLogStreamTokenRevoke(token string) {
+func pruneRelayLogStreamTokens(now time.Time) {
 	relayLogStreamTokensLock.Lock()
-	delete(relayLogStreamTokens, token)
-	relayLogStreamTokensLock.Unlock()
+	defer relayLogStreamTokensLock.Unlock()
+	maps.DeleteFunc(relayLogStreamTokens, func(_ string, expiresAt time.Time) bool {
+		return !now.Before(expiresAt)
+	})
 }
 
 func RelayLogSubscribe() chan model.RelayLog {
+	return RelayLogSubscribeWithContent(true)
+}
+
+func RelayLogSubscribeWithContent(includeContent bool) chan model.RelayLog {
 	ch := make(chan model.RelayLog, 10)
 	relayLogSubscribersLock.Lock()
-	relayLogSubscribers[ch] = struct{}{}
+	relayLogSubscribers[ch] = includeContent
 	relayLogSubscribersLock.Unlock()
 	return ch
 }
@@ -93,9 +106,13 @@ func notifySubscribers(relayLog model.RelayLog) {
 	relayLogSubscribersLock.RLock()
 	defer relayLogSubscribersLock.RUnlock()
 
-	for ch := range relayLogSubscribers {
+	for ch, includeContent := range relayLogSubscribers {
+		item := relayLog
+		if !includeContent {
+			item = relayLogLightCopy(item)
+		}
 		select {
-		case ch <- relayLog:
+		case ch <- item:
 		default:
 		}
 	}
@@ -107,6 +124,7 @@ func notifySubscribers(relayLog model.RelayLog) {
 func RelayLogWriterRun(ctx context.Context) {
 	ticker := time.NewTicker(relayLogFlushInterval)
 	defer ticker.Stop()
+	nextTokenCleanup := time.Now().Add(time.Minute)
 	for {
 		select {
 		case <-ctx.Done():
@@ -115,13 +133,14 @@ func RelayLogWriterRun(ctx context.Context) {
 			cancel()
 			return
 		case <-relayLogFlushSignal:
-			if err := relayLogDrainPending(ctx, relayLogWriterMaxBatches); err != nil {
-				log.Warnw("relay_log.flush_failed", "batch_size", relayLogBatchSize, "queue_length", RelayLogPendingLen(), "error", err.Error())
+		case now := <-ticker.C:
+			if !now.Before(nextTokenCleanup) {
+				pruneRelayLogStreamTokens(now)
+				nextTokenCleanup = now.Add(time.Minute)
 			}
-		case <-ticker.C:
-			if err := relayLogDrainPending(ctx, relayLogWriterMaxBatches); err != nil {
-				log.Warnw("relay_log.flush_failed", "batch_size", relayLogBatchSize, "queue_length", RelayLogPendingLen(), "error", err.Error())
-			}
+		}
+		if err := relayLogDrainPending(ctx, relayLogWriterMaxBatches); err != nil {
+			log.Warnw("relay_log.flush_failed", "batch_size", relayLogBatchSize, "queue_length", RelayLogPendingLen(), "error", err.Error())
 		}
 	}
 }
@@ -133,14 +152,28 @@ func signalRelayLogFlush() {
 	}
 }
 
-func appendRelayLogRecent(relayLog model.RelayLog) {
-	relayLogRecentLock.Lock()
-	relayLogRecent = append(relayLogRecent, relayLog)
-	if len(relayLogRecent) > relayLogRecentMaxSize {
-		keep := relayLogRecentMaxSize / 2
-		relayLogRecent = append([]model.RelayLog(nil), relayLogRecent[len(relayLogRecent)-keep:]...)
+func appendRelayLogRecent(entry model.RelayLog, persisted bool) {
+	size := relayLogApproxBytes(entry)
+	if size > relayLogRecentMaxBytes {
+		// A summary must never hide the full entry in the queue or database.
+		if persisted {
+			return
+		}
+		entry = relayLogLightCopy(entry)
+		size = relayLogApproxBytes(entry)
+		if size > relayLogRecentMaxBytes {
+			return
+		}
 	}
-	relayLogRecentLock.Unlock()
+	relayLogRecentLock.Lock()
+	defer relayLogRecentLock.Unlock()
+	for len(relayLogRecent) > 0 && (len(relayLogRecent) >= relayLogRecentMaxSize || relayLogRecentBytes+size > relayLogRecentMaxBytes) {
+		relayLogRecentBytes -= relayLogApproxBytes(relayLogRecent[0])
+		relayLogRecent[0] = model.RelayLog{}
+		relayLogRecent = relayLogRecent[1:]
+	}
+	relayLogRecent = append(relayLogRecent, entry)
+	relayLogRecentBytes += size
 }
 
 func enqueueRelayLogPending(relayLog model.RelayLog) bool {
@@ -163,7 +196,7 @@ func enqueueRelayLogPending(relayLog model.RelayLog) bool {
 func relayLogApproxBytes(relayLog model.RelayLog) int64 {
 	size := 256
 	size += len(relayLog.RequestModelName) + len(relayLog.RequestAPIKeyName) + len(relayLog.ChannelName) + len(relayLog.ActualModelName)
-	size += len(relayLog.RequestContent) + len(relayLog.ResponseContent) + len(relayLog.Error)
+	size += len(relayLog.ClientIP) + len(relayLog.RequestContent) + len(relayLog.ResponseContent) + len(relayLog.Error)
 	size += len(relayLog.UpstreamRequestModel) + len(relayLog.UpstreamResponseModel)
 	for _, attempt := range relayLog.Attempts {
 		size += 96 + len(attempt.ChannelName) + len(attempt.ModelName) + len(attempt.Msg)
@@ -280,6 +313,7 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 
 	relayLogPendingLock.Lock()
 	if len(relayLogPending) >= batchSize && relayLogPending[0].ID == batch[0].ID && relayLogPending[batchSize-1].ID == batch[batchSize-1].ID {
+		clear(relayLogPending[:batchSize])
 		relayLogPending = relayLogPending[batchSize:]
 		relayLogPendingBytes -= batchBytes
 	} else {
@@ -295,6 +329,7 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 				keptBytes += relayLogApproxBytes(item)
 			}
 		}
+		clear(relayLogPending[len(kept):])
 		relayLogPending = kept
 		relayLogPendingBytes = keptBytes
 	}
@@ -320,12 +355,24 @@ func relayLogBatchApproxBytes(batch []model.RelayLog) int64 {
 	return total
 }
 
+type relayLogSizeCounter int64
+
+func (size *relayLogSizeCounter) Write(data []byte) (int, error) {
+	*size += relayLogSizeCounter(len(data))
+	return len(data), nil
+}
+
 func relayLogBatchStorageReserve(batch []model.RelayLog) (int64, error) {
-	encoded, err := json.Marshal(batch)
-	if err != nil {
-		return 0, err
+	// Encode one row at a time so sizing a batch does not duplicate the whole
+	// queue. Each newline accounts for a comma or the closing bracket.
+	var encoded relayLogSizeCounter = 1
+	encoder := json.NewEncoder(&encoded)
+	for i := range batch {
+		if err := encoder.Encode(&batch[i]); err != nil {
+			return 0, err
+		}
 	}
-	return int64(len(encoded))*2 + int64(len(batch))*4096 + 65536, nil
+	return int64(encoded)*2 + int64(len(batch))*4096 + 65536, nil
 }
 
 func RelayLogFlushPending(ctx context.Context) error {
@@ -350,13 +397,9 @@ func RelayLogAdd(ctx context.Context, relayLog model.RelayLog) error {
 		return err
 	}
 	relayLog.ID = snowflake.GenerateID()
+	queued := enabled && enqueueRelayLogPending(relayLog)
+	appendRelayLogRecent(relayLog, queued)
 	notifySubscribers(relayLog)
-	appendRelayLogRecent(relayLog)
-
-	if !enabled {
-		return nil
-	}
-	enqueueRelayLogPending(relayLog)
 	_ = ctx // kept for API compatibility; DB writes are handled by the background writer.
 	return nil
 }
@@ -382,7 +425,6 @@ func RelayLogSaveDBTask(ctx context.Context) error {
 func relayLogMaintainStorage(ctx context.Context) error {
 	relayLogFlushLock.Lock()
 	defer relayLogFlushLock.Unlock()
-	trimRelayLogRecent()
 	retentionErr := relayLogCleanup(ctx)
 	capacityErr := relayLogEnforceStorageLimit(ctx, 0)
 	var reclaimErr error
@@ -395,15 +437,6 @@ func relayLogMaintainStorage(ctx context.Context) error {
 		}
 	}
 	return errors.Join(capacityErr, retentionErr, reclaimErr)
-}
-
-func trimRelayLogRecent() {
-	relayLogRecentLock.Lock()
-	if len(relayLogRecent) > relayLogRecentMaxSize {
-		keepSize := relayLogRecentMaxSize / 2
-		relayLogRecent = append([]model.RelayLog(nil), relayLogRecent[len(relayLogRecent)-keepSize:]...)
-	}
-	relayLogRecentLock.Unlock()
 }
 
 func relayLogCleanup(ctx context.Context) error {
@@ -1089,6 +1122,7 @@ func RelayLogClear(ctx context.Context) error {
 
 	relayLogRecentLock.Lock()
 	relayLogRecent = make([]model.RelayLog, 0, relayLogRecentMaxSize)
+	relayLogRecentBytes = 0
 	relayLogRecentLock.Unlock()
 
 	start := time.Now()

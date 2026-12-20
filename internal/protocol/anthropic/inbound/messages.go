@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/samber/lo"
 	"github.com/xuanli27/octopus/internal/protocol/anthropic"
@@ -16,19 +17,14 @@ import (
 
 type MessagesInbound struct {
 	// Stream state tracking
-	hasStarted                bool
-	hasTextContentStarted     bool
-	hasThinkingContentStarted bool
-	hasToolContentStarted     bool
-	hasFinished               bool
-	messageStopped            bool
-	messageID                 string
-	modelName                 string
-	contentIndex              int64
-	stopReason                *string
-	stopSequence              *string
-	toolCallIndices           map[int]bool // Track which tool call indices we've seen
-	inputToken                int64
+	hasStarted          bool
+	hasFinished         bool
+	messageStopped      bool
+	messageID           string
+	modelName           string
+	stopReason          *string
+	stopSequence        *string
+	estimateInputTokens func() int64
 
 	streamAggregator model.StreamAggregator
 	// storedResponse stores the non-stream response
@@ -41,8 +37,8 @@ type MessagesInbound struct {
 }
 
 func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*model.InternalLLMRequest, error) {
-	i.ResetStream()
-	i.inputToken = 0
+	*i = MessagesInbound{}
+	var inputParts []string
 	var anthropicReq MessageRequest
 	if err := json.Unmarshal(body, &anthropicReq); err != nil {
 		return nil, err
@@ -95,7 +91,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 					Content: systemContent,
 				},
 			})
-			i.inputToken += int64(tokenizer.CountTokens(*systemContent, chatReq.Model))
+			inputParts = append(inputParts, *systemContent)
 		} else if len(anthropicReq.System.MultiplePrompts) > 0 {
 			// Mark that system was originally in array format
 			chatReq.SetTransformerMetadataValue(model.TransformerMetadataAnthropicSystemArrayFormat, "true")
@@ -108,7 +104,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 					},
 					CacheControl: convertToLLMCacheControl(prompt.CacheControl),
 				}
-				i.inputToken += int64(tokenizer.CountTokens(prompt.Text, chatReq.Model))
+				inputParts = append(inputParts, prompt.Text)
 				messages = append(messages, msg)
 			}
 		}
@@ -134,7 +130,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 				Content: msg.Content.Content,
 			}
 			hasContent = true
-			i.inputToken += int64(tokenizer.CountTokens(*msg.Content.Content, chatReq.Model))
+			inputParts = append(inputParts, *msg.Content.Content)
 		} else if len(msg.Content.MultipleContent) > 0 {
 			contentParts := make([]model.MessageContentPart, 0, len(msg.Content.MultipleContent))
 
@@ -190,7 +186,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 						Text:         block.Text,
 						CacheControl: convertToLLMCacheControl(block.CacheControl),
 					})
-					i.inputToken += int64(tokenizer.CountTokens(lo.FromPtr(block.Text), chatReq.Model))
+					inputParts = append(inputParts, lo.FromPtr(block.Text))
 					hasContent = true
 				case "image":
 					if block.Source != nil {
@@ -238,7 +234,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 									return nil, err
 								}
 								toolContentParts = append(toolContentParts, part)
-								i.inputToken += int64(tokenizer.CountTokens(lo.FromPtr(contentBlock.Text), chatReq.Model))
+								inputParts = append(inputParts, lo.FromPtr(contentBlock.Text))
 							}
 
 							toolMsg.Content = model.MessageContent{
@@ -383,7 +379,7 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 					AnthropicServerSpec: tool.RawBody,
 				}
 				tools = append(tools, llmTool)
-				i.inputToken += int64(tokenizer.CountTokens(tool.Name, chatReq.Model))
+				inputParts = append(inputParts, tool.Name)
 				continue
 			}
 			llmTool := model.Tool{
@@ -398,11 +394,8 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 				AnthropicServerSpec: tool.RawBody,
 			}
 			tools = append(tools, llmTool)
-			i.inputToken += int64(tokenizer.CountTokens(tool.Name, chatReq.Model))
-			i.inputToken += int64(tokenizer.CountTokens(tool.Description, chatReq.Model))
-			i.inputToken += int64(tokenizer.CountTokens(string(tool.InputSchema), chatReq.Model))
+			inputParts = append(inputParts, tool.Name, tool.Description, string(tool.InputSchema))
 		}
-		i.inputToken += int64(len(tools) * 3)
 
 		chatReq.Tools = tools
 	}
@@ -451,6 +444,16 @@ func (i *MessagesInbound) TransformRequest(ctx context.Context, body []byte) (*m
 			log.Warnf("unknown thinking type: %s", anthropicReq.Thinking.Type)
 		}
 	}
+	// Only a synthetic message_start without upstream usage needs this
+	// estimate. Native passthrough and non-streaming responses never use it.
+	requestModel, toolCount := chatReq.Model, len(chatReq.Tools)
+	i.estimateInputTokens = sync.OnceValue(func() int64 {
+		count := int64(toolCount * 3)
+		for _, text := range inputParts {
+			count += int64(tokenizer.CountTokens(text, requestModel))
+		}
+		return count
+	})
 	return chatReq, nil
 }
 
@@ -526,18 +529,24 @@ func convertDocumentBlockToLLM(block MessageContentBlock) *model.MessageContentP
 	}
 }
 
-func (i *MessagesInbound) TransformResponse(ctx context.Context, response *model.InternalLLMResponse) ([]byte, error) {
+func (i *MessagesInbound) ObserveResponse(response *model.InternalLLMResponse) error {
 	if response == nil {
-		return nil, fmt.Errorf("response is nil")
+		return fmt.Errorf("response is nil")
 	}
 	if len(response.Choices) > 1 {
-		return nil, fmt.Errorf("Anthropic Messages cannot represent multiple choices")
+		return fmt.Errorf("Anthropic Messages cannot represent multiple choices")
 	}
 	if err := anthropic.ValidateResponse(response); err != nil {
+		return err
+	}
+	i.storedResponse = response
+	return nil
+}
+
+func (i *MessagesInbound) TransformResponse(ctx context.Context, response *model.InternalLLMResponse) ([]byte, error) {
+	if err := i.ObserveResponse(response); err != nil {
 		return nil, err
 	}
-	// Store the response for later retrieval
-	i.storedResponse = response
 
 	resp := &Message{
 		ID:    response.ID,

@@ -776,6 +776,43 @@ func TestSanitizeResponsesRawSummaryRepairsNullFields(t *testing.T) {
 	}
 }
 
+func TestCustomToolCompletionRetainsInputFragments(t *testing.T) {
+	out := &ResponseOutbound{}
+	for _, data := range []string{
+		`{"type":"response.output_item.added","item":{"type":"custom_tool_call","id":"item","call_id":"call","name":"custom"}}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"item","delta":"first"}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"item","delta":" second"}`,
+		`{"type":"response.output_item.done","item":{"type":"custom_tool_call","id":"item","call_id":"call","name":"custom"}}`,
+	} {
+		if _, err := out.TransformStreamEvent(t.Context(), []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response, err := out.TransformStream(t.Context(), []byte(`{"type":"response.completed","response":{"status":"completed"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []ResponsesItem
+	if err := json.Unmarshal(response.RawResponsesOutputItems, &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Input == nil || *items[0].Input != "first second" {
+		t.Fatalf("missing custom tool input: %s", response.RawResponsesOutputItems)
+	}
+}
+
+func TestStreamInvalidPartIndex(t *testing.T) {
+	for _, data := range []string{
+		`{"type":"response.output_text.delta","content_index":-1,"delta":"x"}`,
+		`{"type":"response.output_text.annotation.added","content_index":1000000,"annotation":{"type":"url_citation"}}`,
+		`{"type":"response.reasoning_summary_text.delta","summary_index":1000000,"delta":"x"}`,
+	} {
+		if _, err := (&ResponseOutbound{}).TransformStreamEvent(t.Context(), []byte(data)); err == nil {
+			t.Fatalf("accepted invalid part index in %s", data)
+		}
+	}
+}
+
 func TestTransformStreamPreservesTextDeltaBeforeOutputItemAdded(t *testing.T) {
 	o := &ResponseOutbound{}
 	first := `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hel"}`

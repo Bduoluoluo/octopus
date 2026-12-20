@@ -42,55 +42,36 @@ func NewIterator(group model.Group, apiKeyID int, requestModel string) *Iterator
 // NewIteratorWithPreference 创建带优先通道偏好的负载均衡迭代器。
 // preferred 非空时，会优先把指定通道提前到候选列表最前面。
 func NewIteratorWithPreference(group model.Group, apiKeyID int, requestModel string, preferred *SessionEntry) *Iterator {
-	b := GetBalancer(group.Mode)
-	candidates := b.Candidates(group.Items)
-
-	stickyIdx := -1
-	stickyKeyID := 0
-	source := stickySourceNone
-	if preferred != nil && preferred.ChannelID > 0 {
-		for i, item := range candidates {
-			if item.ChannelID == preferred.ChannelID {
-				if i > 0 {
-					preferredItem := candidates[i]
-					copy(candidates[1:i+1], candidates[0:i])
-					candidates[0] = preferredItem
-				}
-				stickyIdx = 0
-				stickyKeyID = preferred.ChannelKeyID
-				source = stickySourcePreferred
-				break
-			}
-		}
+	it := &Iterator{
+		candidates: GetBalancer(group.Mode).Candidates(group.Items),
+		index:      -1,
+		stickyIdx:  -1,
+		mode:       group.Mode,
+		modelName:  requestModel,
 	}
-	if stickyIdx < 0 && group.SessionKeepTime > 0 {
-		stickyTTL := time.Duration(group.SessionKeepTime) * time.Second
-		if sticky := GetSticky(apiKeyID, requestModel, stickyTTL); sticky != nil {
-			for i, item := range candidates {
-				if item.ChannelID == sticky.ChannelID {
-					if i > 0 {
-						// 将粘性通道移到最前面
-						stickyItem := candidates[i]
-						copy(candidates[1:i+1], candidates[0:i])
-						candidates[0] = stickyItem
-					}
-					stickyIdx = 0
-					stickyKeyID = sticky.ChannelKeyID
-					source = stickySourceSessionKeep
-					break
-				}
-			}
-		}
+	it.prefer(preferred, stickySourcePreferred)
+	if it.stickyIdx < 0 && group.SessionKeepTime > 0 {
+		ttl := time.Duration(group.SessionKeepTime) * time.Second
+		it.prefer(GetSticky(apiKeyID, requestModel, ttl), stickySourceSessionKeep)
 	}
+	return it
+}
 
-	return &Iterator{
-		candidates:   candidates,
-		index:        -1,
-		stickyIdx:    stickyIdx,
-		stickyKeyID:  stickyKeyID,
-		stickySource: source,
-		mode:         group.Mode,
-		modelName:    requestModel,
+func (it *Iterator) prefer(entry *SessionEntry, source stickySource) {
+	if entry == nil || entry.ChannelID <= 0 {
+		return
+	}
+	for index, item := range it.candidates {
+		if item.ChannelID == entry.ChannelID {
+			if index > 0 {
+				copy(it.candidates[1:index+1], it.candidates[:index])
+				it.candidates[0] = item
+			}
+			it.stickyIdx = 0
+			it.stickyKeyID = entry.ChannelKeyID
+			it.stickySource = source
+			return
+		}
 	}
 }
 
@@ -210,6 +191,28 @@ func (it *Iterator) Skip(channelID, channelKeyID int, channelName, msg string) {
 	attempt.Status = model.AttemptSkipped
 	attempt.Msg = msg
 	it.attempts = append(it.attempts, attempt)
+}
+
+// SelectChannelKey tries the sticky key first, then the remaining enabled
+// keys in their usual order. Allocate the exclusion set only on a trip.
+func (it *Iterator) SelectChannelKey(channel *model.Channel) model.ChannelKey {
+	opts := model.ChannelKeySelectOptions{PreferredKeyID: it.StickyKeyID()}
+	for {
+		key := channel.GetChannelKey(opts)
+		if key.ChannelKey == "" {
+			if len(opts.ExcludeKeyIDs) == 0 {
+				it.Skip(channel.ID, 0, channel.Name, "no available key")
+			}
+			return key
+		}
+		if !it.SkipCircuitBreak(channel.ID, key.ID, channel.Name) {
+			return key
+		}
+		if opts.ExcludeKeyIDs == nil {
+			opts.ExcludeKeyIDs = make(map[int]struct{})
+		}
+		opts.ExcludeKeyIDs[key.ID] = struct{}{}
+	}
 }
 
 // SkipCircuitBreak 检查熔断状态，若已熔断自动记录（含剩余冷却时间）并返回 true

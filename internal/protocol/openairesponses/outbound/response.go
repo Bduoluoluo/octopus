@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/samber/lo"
 
 	wire "github.com/xuanli27/octopus/internal/protocol/openairesponses"
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
@@ -67,13 +67,12 @@ func (o *ResponseOutbound) TransformRequest(ctx context.Context, request *model.
 		return nil, fmt.Errorf("failed to marshal responses api request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(body))
+	req, err := shared.NewJSONRequest(ctx, "", body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Set headers
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	applyOpenAIOrgProjectHeaders(req, request)
@@ -97,25 +96,18 @@ func (o *ResponseOutbound) TransformRequestRaw(ctx context.Context, rawBody []by
 		return nil, fmt.Errorf("raw body is empty")
 	}
 	if strings.TrimSpace(modelName) != "" {
-		rewrittenBody, err := rewriteRawResponsesRequestModel(rawBody, modelName)
+		rewrittenBody, err := shared.RewriteRequestModel(rawBody, modelName)
 		if err != nil {
 			return nil, err
 		}
 		rawBody = rewrittenBody
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(rawBody))
+	req, err := shared.NewJSONRequest(ctx, "", rawBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.ContentLength = int64(len(rawBody))
-	bodyBytes := rawBody
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(bodyBytes)), nil
-	}
-
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	// OpenAI-Organization / OpenAI-Project are forwarded by the relay's
@@ -136,28 +128,12 @@ func (o *ResponseOutbound) TransformRequestRaw(ctx context.Context, rawBody []by
 	return req, nil
 }
 
-func rewriteRawResponsesRequestModel(rawBody []byte, modelName string) ([]byte, error) {
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		return nil, fmt.Errorf("failed to decode raw responses request: %w", err)
-	}
-	if payload == nil {
-		return nil, fmt.Errorf("raw responses request must be an object")
-	}
-	payload["model"], _ = json.Marshal(strings.TrimSpace(modelName))
-	rewrittenBody, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode raw responses request: %w", err)
-	}
-	return rewrittenBody, nil
-}
-
 func (o *ResponseOutbound) TransformResponse(ctx context.Context, response *http.Response) (*model.InternalLLMResponse, error) {
 	if response == nil {
 		return nil, fmt.Errorf("response is nil")
 	}
 
-	body, err := io.ReadAll(response.Body)
+	body, err := shared.ReadBody(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -1389,6 +1365,7 @@ func (o *ResponseOutbound) PassthroughConfig() model.PassthroughConfig {
 	return model.PassthroughConfig{
 		TerminalEvents: map[string]struct{}{
 			"response.completed":  {},
+			"response.done":       {},
 			"response.failed":     {},
 			"response.incomplete": {},
 			"error":               {},

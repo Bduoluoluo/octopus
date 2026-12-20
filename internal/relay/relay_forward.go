@@ -9,10 +9,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/xuanli27/octopus/internal/helper"
 	dbmodel "github.com/xuanli27/octopus/internal/model"
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 	"github.com/xuanli27/octopus/internal/relay/balancer"
 	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/transformer/model"
@@ -93,7 +93,7 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 			return -1, nil
 		}
 	}
-	ra.metrics.SetTransportRequestPayload(reqBody, ra.internalRequest.Model)
+	ra.metrics.startTransportCount(reqBody, ra.internalRequest.Model)
 
 	// Send response.create message
 	if err := wsUpstreamPool.SendResponseCreate(ctx, pc, reqBody); err != nil {
@@ -123,12 +123,12 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 	if ra.metrics.WSMode == nil {
 		ra.metrics.SetWSMode(defaultWSModeForRequest(ra.internalRequest))
 	}
-	reader := newWSUpstreamReader(pc, ra.channel.ID, ra.usedKey.ID)
+	reader := &wsUpstreamReader{conn: pc.conn}
 	err = ra.handleWSStreamResponseV2(ctx, reader)
 	if err != nil {
-		reader.CloseWithError()
+		wsUpstreamPool.RemoveConn(pc)
 		log.Debugf("upstream WS stream failed (channel=%s, key=%d, continuation=%t, written=%t, status=%d, err=%v)",
-			ra.channel.Name, ra.usedKey.ID, continuation, ra.getStreamWriter().Written(), reader.StatusCode(), err)
+			ra.channel.Name, ra.usedKey.ID, continuation, ra.getStreamWriter().Written(), reader.FailureStatus(), err)
 		if requiresUpstreamWSContinuation(ra.internalRequest) && !ra.streamPayloadWritten.Load() && shouldReconnectUpstreamWSBeforeReplay(err) {
 			log.Debugf("upstream WS stream failure eligible for reconnect before replay (channel=%s, key=%d, previous_response_id=%s)",
 				ra.channel.Name, ra.usedKey.ID, currentPreviousResponseID(ra.internalRequest))
@@ -144,10 +144,10 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 		if ra.requestContext().Err() == nil {
 			wsUpstreamPool.RecordWSFailure(ra.channel.ID)
 		}
-		return reader.StatusCode(), err
+		return reader.FailureStatus(), err
 	}
 
-	reader.Close()
+	wsUpstreamPool.Put(pc)
 	wsUpstreamPool.RecordWSSuccess(ra.channel.ID)
 	ra.recordSuccessfulWSAffinity(pc)
 	return 200, nil
@@ -181,12 +181,12 @@ func (ra *relayAttempt) retryViaFreshUpstreamWS(ctx context.Context, reqBody []b
 		ra.metrics.SetWSMode(defaultWSModeForRequest(ra.internalRequest))
 	}
 	ra.metrics.SetWSRecovery(dbmodel.RelayLogWSRecoveryReconnect)
-	reader := newWSUpstreamReader(redialed, ra.channel.ID, ra.usedKey.ID)
+	reader := &wsUpstreamReader{conn: redialed.conn}
 	streamErr := ra.handleWSStreamResponseV2(ctx, reader)
 	if streamErr != nil {
-		reader.CloseWithError()
+		wsUpstreamPool.RemoveConn(redialed)
 		log.Debugf("fresh upstream WS redial stream failed (channel=%s, key=%d, status=%d, err=%v)",
-			ra.channel.Name, ra.usedKey.ID, reader.StatusCode(), streamErr)
+			ra.channel.Name, ra.usedKey.ID, reader.FailureStatus(), streamErr)
 		if requiresUpstreamWSContinuation(ra.internalRequest) && isContinuationTransportFailure(streamErr) {
 			balancer.DeleteSticky(ra.apiKeyID, ra.requestModel)
 			return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation"), true
@@ -194,11 +194,11 @@ func (ra *relayAttempt) retryViaFreshUpstreamWS(ctx context.Context, reqBody []b
 		if ra.requestContext().Err() == nil {
 			wsUpstreamPool.RecordWSFailure(ra.channel.ID)
 		}
-		return reader.StatusCode(), streamErr, true
+		return reader.FailureStatus(), streamErr, true
 	}
 	log.Debugf("fresh upstream WS redial succeeded (channel=%s, key=%d, previous_response_id=%s)",
 		ra.channel.Name, ra.usedKey.ID, currentPreviousResponseID(ra.internalRequest))
-	reader.Close()
+	wsUpstreamPool.Put(redialed)
 	wsUpstreamPool.RecordWSSuccess(ra.channel.ID)
 	ra.recordSuccessfulWSAffinity(redialed)
 	return http.StatusOK, nil, true
@@ -222,238 +222,144 @@ func (ra *relayAttempt) clientRequestHeaders() http.Header {
 	return ra.c.Request.Header
 }
 
-func (ra *relayAttempt) handleWSStreamResponseV2(ctx context.Context, reader *wsUpstreamReader) (resultErr error) {
-	defer ra.closeFirstTokenBudget()
-	defer ra.closeProtocolStream(&resultErr)
-
-	// Hand off early heartbeat
-	ra.heartbeat.Hand()
-
-	// Build transform function
-	transform := func(ctx context.Context, data []byte) ([]byte, error) {
-		return ra.transformStreamData(ctx, string(data))
-	}
-
-	// Determine first token timeout
-	var firstTokenTimeout time.Duration
-	if ra.firstTokenTimeOutSec > 0 && ra.firstTokenBudget == nil {
-		firstTokenTimeout = time.Duration(ra.firstTokenTimeOutSec) * time.Second
-	}
-
-	// Create StreamProcessor
-	processor := stream.NewStreamProcessor(stream.StreamConfig{
-		Source:            withCacheRatio(stream.NewWSSource(reader), ra.channel, false),
-		Transform:         guardedStreamTransform(transform, false),
-		Writer:            ra.getStreamWriter(),
-		Context:           ctx,
-		FirstTokenTimeout: firstTokenTimeout,
-		HeartbeatInterval: streamHeartbeatInterval(),
-		OnEnd:             ra.endProtocolStream,
-		OnFirstToken: func() {
-			ra.metrics.SetFirstTokenTime(time.Now())
-			ra.stopFirstTokenTimer()
-		},
+func (ra *relayAttempt) handleWSStreamResponseV2(ctx context.Context, reader *wsUpstreamReader) error {
+	return ra.runStream(stream.StreamConfig{
+		Context:   ctx,
+		Source:    withCacheRatio(stream.NewWSSource(reader), ra.channel, false),
+		Transform: guardedStreamTransform(ra.transformStreamData, false),
+		OnEnd:     ra.endProtocolStream,
 	})
-
-	// Run processor
-	err := processor.Run()
-
-	// Track payload written for metrics collection
-	if processor.PayloadWritten() {
-		ra.streamPayloadWritten.Store(true)
-	}
-
-	// Handle first token timeout specifically
-	if err != nil && strings.Contains(err.Error(), "first token timeout") {
-		return ra.firstTokenTimeoutError()
-	}
-
-	// Check for context cancellation with first token timeout
-	if err != nil {
-		if timeoutErr := ra.firstTokenTimeoutIfNeeded(ctx, err); timeoutErr != nil {
-			return timeoutErr
-		}
-	}
-
-	return err
 }
 
-// forwardViaHTTP forwards the request using traditional HTTP.
+// Exact replay and native continuation have their own request representation.
+// All HTTP requests share overrides, headers, transport and error handling.
 func (ra *relayAttempt) forwardViaHTTP(ctx context.Context) (int, error) {
-	// Check for passthrough capability using interface
-	if pt, ok := ra.outAdapter.(model.PassthroughCapable); ok &&
-		len(ra.rawBody) > 0 &&
-		pt.CanPassthrough(ra.internalRequest.RawAPIFormat) {
-		// Additional checks for OpenAI Responses edge cases
-		if ra.internalRequest.RawAPIFormat == model.APIFormatOpenAIResponse {
-			if ra.c == nil || ra.internalRequest.IsOpenAIExactReplayRequest() || requiresUpstreamWSContinuation(ra.internalRequest) {
-				// Fall through to standard path
-			} else {
-				return ra.forwardViaHTTPPassthrough(ctx, pt)
-			}
-		} else {
-			return ra.forwardViaHTTPPassthrough(ctx, pt)
-		}
+	req := ra.internalRequest
+	adapter, canPass := ra.outAdapter.(model.PassthroughCapable)
+	passthrough := canPass && len(ra.rawBody) > 0 && adapter.CanPassthrough(req.RawAPIFormat)
+	if req.RawAPIFormat == model.APIFormatOpenAIResponse &&
+		(ra.c == nil || req.IsOpenAIExactReplayRequest() || requiresUpstreamWSContinuation(req)) {
+		passthrough = false
 	}
 
-	return ra.forwardViaHTTPStandard(ctx)
-}
-
-// forwardViaHTTPPassthrough handles unified passthrough for any PassthroughCapable transformer.
-func (ra *relayAttempt) forwardViaHTTPPassthrough(ctx context.Context, pt model.PassthroughCapable) (int, error) {
-	// Build request via TransformRequestRaw
-	outboundRequest, err := pt.TransformRequestRaw(
-		ctx,
-		ra.rawBody,
-		ra.internalRequest.Model,
-		ra.channel.GetBaseUrl(),
-		ra.usedKey.ChannelKey,
-		ra.internalRequest.Query,
-	)
-	if err != nil {
-		log.Warnf("failed to create passthrough request: %v", err)
-		return 0, fmt.Errorf("failed to create request: %w", err)
+	var request *http.Request
+	var err error
+	if passthrough {
+		request, err = adapter.TransformRequestRaw(ctx, ra.rawBody, req.Model, ra.channel.GetBaseUrl(), ra.usedKey.ChannelKey, req.Query)
+	} else {
+		request, err = ra.outAdapter.TransformRequest(ctx, req, ra.channel.GetBaseUrl(), ra.usedKey.ChannelKey)
 	}
-
-	// Apply param overrides
-	if err := ra.applyParamOverride(outboundRequest); err != nil {
-		return 0, err
-	}
-
-	// Copy headers
-	ra.copyHeaders(outboundRequest)
-	if ra.channel.Type == outbound.OutboundTypeOpenAIResponse {
-		outboundRequest.Header.Set("Content-Type", "application/json")
-	}
-
-	// Send request
-	response, err := ra.sendRequest(outboundRequest)
-	if err != nil {
-		return 0, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer response.Body.Close()
-
-	// Check status
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		ra.retryAfter = parseRetryAfter(response.Header.Get("Retry-After"))
-		body, _ := io.ReadAll(response.Body)
-		statusCode := normalizeUpstreamStatusCode(response.StatusCode, string(body))
-		log.Warnf("upstream error from channel %s: status=%d, body=%s", ra.channel.Name, response.StatusCode, string(body))
-		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
-	}
-
-	// Get passthrough config
-	cfg := pt.PassthroughConfig()
-
-	// Branch: streaming vs non-streaming
-	if ra.internalRequest.Stream != nil && *ra.internalRequest.Stream {
-		if err := ra.handleStreamResponsePassthroughV2(ctx, response, cfg); err != nil {
-			return 0, err
-		}
-		return response.StatusCode, nil
-	}
-	return response.StatusCode, ra.handleResponsePassthrough(ctx, response, cfg)
-}
-
-// handleResponsePassthrough handles non-streaming passthrough responses.
-func (ra *relayAttempt) handleResponsePassthrough(ctx context.Context, response *http.Response, cfg model.PassthroughConfig) error {
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if err := upstreamPayloadError(body, ""); err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(body)) == 0 {
-		return ErrEmptyUpstreamResponse
-	}
-	contentType := response.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
-
-	// Sidecar metrics parse
-	body = newCacheRatioOverride(ra.channel).rewriteJSON(body)
-	sidecarResp := &http.Response{
-		StatusCode: response.StatusCode,
-		Header:     response.Header.Clone(),
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-	internalResponse, err := ra.outAdapter.TransformResponse(ctx, sidecarResp)
-	if err != nil {
-		return fmt.Errorf("failed to validate upstream response: %w", err)
-	}
-	if internalResponse != nil && internalResponse.Error != nil {
-		return newUpstreamResponseError(internalResponse.Error.Detail, internalResponse.Error.StatusCode)
-	}
-	if isEmptyUpstreamResponse(internalResponse) {
-		return ErrEmptyUpstreamResponse
-	}
-	ra.observeResponseModel(body)
-	ra.c.Data(http.StatusOK, contentType, mapResponseModelJSON(body, ra.requestModel, nil))
-	ra.inAdapter.TransformResponse(ctx, internalResponse)
-	if cfg.CollectMetrics {
-		ra.collectResponse()
-	}
-
-	return nil
-}
-
-// forwardViaHTTPStandard 是 forwardViaHTTP 的原路径（直通判定失败时的兜底）。
-// 留作显式出口，避免 passthrough 失败时的递归。
-func (ra *relayAttempt) forwardViaHTTPStandard(ctx context.Context) (int, error) {
-	outboundRequest, err := ra.outAdapter.TransformRequest(
-		ctx,
-		ra.internalRequest,
-		ra.channel.GetBaseUrl(),
-		ra.usedKey.ChannelKey,
-	)
 	if err != nil {
 		log.Warnf("failed to create request: %v", err)
 		return 0, fmt.Errorf("failed to create request: %w", err)
 	}
-	if err := ra.applyParamOverride(outboundRequest); err != nil {
+	if err := ra.applyParamOverride(request); err != nil {
 		return 0, err
 	}
-
-	// 复制请求头
-	ra.copyHeaders(outboundRequest)
+	ra.copyHeaders(request)
 	if ra.channel.Type == outbound.OutboundTypeOpenAIResponse {
-		outboundRequest.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Type", "application/json")
 	}
-
-	// 发送请求
-	response, err := ra.sendRequest(outboundRequest)
+	response, err := ra.sendRequest(request)
 	if err != nil {
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer response.Body.Close()
-
-	// 检查响应状态
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		ra.retryAfter = parseRetryAfter(response.Header.Get("Retry-After"))
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
 			return response.StatusCode, fmt.Errorf("failed to read response body: %w", err)
 		}
-		statusCode := normalizeUpstreamStatusCode(response.StatusCode, string(body))
-		log.Warnf("upstream error from channel %s: status=%d, body=%s", ra.channel.Name, response.StatusCode, string(body))
-		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
+		message := string(body)
+		statusCode := normalizeUpstreamStatusCode(response.StatusCode, message)
+		log.Warnf("upstream error from channel %s: status=%d, body=%s", ra.channel.Name, response.StatusCode, message)
+		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, message)
 	}
 
-	// 处理响应
-	if ra.internalRequest.Stream != nil && *ra.internalRequest.Stream {
-		// Use V2 StreamProcessor-based implementation
-		if err := ra.handleStreamResponseV2(ctx, response); err != nil {
-			return 0, err
-		}
-		return response.StatusCode, nil
+	streaming := req.Stream != nil && *req.Stream
+	switch {
+	case passthrough && streaming:
+		err = ra.handleStreamResponsePassthroughV2(ctx, response, adapter.PassthroughConfig())
+	case passthrough:
+		err = ra.handleResponsePassthrough(ctx, response, adapter.PassthroughConfig())
+	case streaming:
+		err = ra.handleStreamResponseV2(ctx, response)
+	default:
+		err = ra.handleResponse(ctx, response)
 	}
-	if err := ra.handleResponse(ctx, response); err != nil {
+	if err != nil {
+		// A hollow or malformed success response must be eligible for failover.
 		return 0, err
 	}
 	return response.StatusCode, nil
+}
+
+// Both non-streaming paths validate the upstream body before committing an
+// HTTP success. In particular, an empty 200 must leave failover possible.
+func (ra *relayAttempt) decodeHTTPResponse(ctx context.Context, response *http.Response) ([]byte, *model.InternalLLMResponse, error) {
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+	if err := upstreamPayloadError(body, ""); err != nil {
+		return nil, nil, err
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil, nil, ErrEmptyUpstreamResponse
+	}
+	body = newCacheRatioOverride(ra.channel).rewriteJSON(body)
+	buffered := *response
+	buffered.Body = shared.BufferedBody(body)
+	internal, err := ra.outAdapter.TransformResponse(ctx, &buffered)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to validate upstream response: %w", err)
+	}
+	if internal != nil && internal.Error != nil {
+		return nil, nil, newUpstreamResponseError(internal.Error.Detail, internal.Error.StatusCode)
+	}
+	if isEmptyUpstreamResponse(internal) {
+		return nil, nil, ErrEmptyUpstreamResponse
+	}
+	return body, internal, nil
+}
+
+func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Response) error {
+	body, internal, err := ra.decodeHTTPResponse(ctx, response)
+	if err != nil {
+		return err
+	}
+	ra.observeResponseModel(body)
+	encoded, err := ra.inAdapter.TransformResponse(ctx, internal)
+	if err != nil {
+		return fmt.Errorf("failed to transform inbound response: %w", err)
+	}
+	ra.c.Data(http.StatusOK, "application/json", mapResponseModelJSON(encoded, ra.requestModel, nil))
+	return nil
+}
+
+func (ra *relayAttempt) handleResponsePassthrough(ctx context.Context, response *http.Response, cfg model.PassthroughConfig) error {
+	body, internal, err := ra.decodeHTTPResponse(ctx, response)
+	if err != nil {
+		return err
+	}
+	contentType := response.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	ra.c.Data(http.StatusOK, contentType, mapResponseModelJSON(body, ra.requestModel, ra.observeResponseModelName))
+	if observer, ok := ra.inAdapter.(model.InboundPassthroughObserver); ok {
+		err = observer.ObserveResponse(internal)
+	} else {
+		_, err = ra.inAdapter.TransformResponse(ctx, internal)
+	}
+	if err != nil {
+		log.Debugf("could not collect passthrough response: %v", err)
+	}
+	if cfg.CollectMetrics {
+		ra.collectResponse()
+	}
+	return nil
 }
 
 func defaultWSModeForRequest(req *model.InternalLLMRequest) dbmodel.RelayLogWSMode {
@@ -473,14 +379,13 @@ func readOutboundRequestBody(req *http.Request) ([]byte, error) {
 			return nil, err
 		}
 		defer bodyReader.Close()
-		return io.ReadAll(bodyReader)
+		return shared.ReadBody(bodyReader)
 	}
-	body, err := io.ReadAll(req.Body)
+	body, err := shared.ReadBody(req.Body)
 	if err != nil {
 		return nil, err
 	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
+	shared.SetRequestBody(req, body)
 	return body, nil
 }
 
@@ -503,7 +408,7 @@ func (ra *relayAttempt) applyParamOverride(outboundRequest *http.Request) error 
 		}
 	}
 	if requestBody, readErr := readOutboundRequestBody(outboundRequest); readErr == nil {
-		ra.metrics.SetTransportRequestPayload(requestBody, ra.internalRequest.Model)
+		ra.metrics.startTransportCount(requestBody, ra.internalRequest.Model)
 	}
 	return nil
 }
@@ -598,5 +503,3 @@ func (ra *relayAttempt) sendRequest(req *http.Request) (*http.Response, error) {
 
 	return response, nil
 }
-
-// handleStreamResponseV2 uses StreamProcessor for unified stream handling.

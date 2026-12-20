@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"strings"
 	"time"
@@ -19,166 +20,172 @@ import (
 	"github.com/xuanli27/octopus/internal/utils/log"
 )
 
-func (ra *relayAttempt) handleStreamResponseV2(ctx context.Context, response *http.Response) (resultErr error) {
-	defer ra.closeFirstTokenBudget()
-	defer ra.closeProtocolStream(&resultErr)
-
-	response.Body = compatibleStreamBody(response)
-
-	// Hand off early heartbeat
-	ra.heartbeat.Hand()
-
-	// Build transform function
-	transform := ra.transformStreamSSE
-
-	// Determine first token timeout
-	var firstTokenTimeout time.Duration
-	if ra.firstTokenTimeOutSec > 0 && ra.firstTokenBudget == nil {
-		firstTokenTimeout = time.Duration(ra.firstTokenTimeOutSec) * time.Second
-	}
-
-	// Create StreamProcessor
-	processor := stream.NewStreamProcessor(stream.StreamConfig{
-		Source:            withCacheRatio(stream.NewFramedSSESource(response.Body, maxSSEEventSize), ra.channel, true),
-		Transform:         guardedStreamTransform(transform, true),
-		Writer:            ra.getStreamWriter(),
-		Context:           ctx,
-		FirstTokenTimeout: firstTokenTimeout,
-		HeartbeatInterval: streamHeartbeatInterval(),
-		OnEnd:             ra.endProtocolStream,
-		OnFirstToken: func() {
-			ra.metrics.SetFirstTokenTime(time.Now())
-			ra.stopFirstTokenTimer()
-		},
-	})
-
-	// Run processor
-	err := processor.Run()
-
-	// Track payload written for metrics collection
-	if processor.PayloadWritten() {
-		ra.streamPayloadWritten.Store(true)
-	}
-
-	// Handle first token timeout specifically
-	if err != nil && strings.Contains(err.Error(), "first token timeout") {
-		_ = response.Body.Close()
-		return ra.firstTokenTimeoutError()
-	}
-
-	// Check for context cancellation with first token timeout
-	if err != nil {
-		if timeoutErr := ra.firstTokenTimeoutIfNeeded(ctx, err); timeoutErr != nil {
-			return timeoutErr
-		}
-	}
-
-	return err
+func (ra *relayAttempt) handleStreamResponseV2(ctx context.Context, response *http.Response) error {
+	return ra.handleHTTPStream(ctx, response, nil)
 }
 
-// handleStreamResponsePassthroughV2 uses StreamProcessor for unified passthrough handling.
-// Works with any PassthroughCapable transformer (Anthropic, OpenAI Responses, etc.).
-func (ra *relayAttempt) handleStreamResponsePassthroughV2(ctx context.Context, response *http.Response, cfg model.PassthroughConfig) (resultErr error) {
+func (ra *relayAttempt) handleStreamResponsePassthroughV2(ctx context.Context, response *http.Response, cfg model.PassthroughConfig) error {
+	return ra.handleHTTPStream(ctx, response, &cfg)
+}
+
+func (ra *relayAttempt) handleHTTPStream(ctx context.Context, response *http.Response, passthrough *model.PassthroughConfig) error {
+	response.Body = compatibleStreamBody(response)
+	cfg := stream.StreamConfig{
+		Context: ctx,
+		Source:  withCacheRatio(stream.NewFramedSSESource(response.Body, maxSSEEventSize), ra.channel, true),
+	}
+	if passthrough == nil {
+		cfg.Transform = guardedStreamTransform(ra.transformStreamSSE, true)
+		cfg.OnEnd = ra.endProtocolStream
+	} else {
+		terminal := false
+		observe := func(frame model.StreamFrame) {
+			if terminal || len(passthrough.TerminalEvents) == 0 {
+				return
+			}
+			kind := strings.TrimSpace(frame.Event)
+			if kind == "" {
+				var envelope struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(frame.Data, &envelope) != nil {
+					return
+				}
+				kind = envelope.Type
+			}
+			_, terminal = passthrough.TerminalEvents[kind]
+		}
+		cfg.Transform = guardedStreamTransform(func(ctx context.Context, data []byte) ([]byte, error) {
+			return ra.processStreamSSE(ctx, data, observe)
+		}, true)
+		cfg.TerminalSeen = func() bool { return terminal }
+		cfg.OnEnd = func(ctx context.Context) ([]byte, error) {
+			_, err := ra.finishProtocolStream(ctx, true)
+			return nil, err
+		}
+		if passthrough.CollectMetrics {
+			cfg.OnFinish = func(context.Context, []byte) error {
+				ra.collectResponse()
+				return nil
+			}
+		}
+	}
+	return ra.runStream(cfg)
+}
+
+// HTTP and WebSocket transports share timeouts, heartbeats, and codec cleanup.
+func (ra *relayAttempt) runStream(cfg stream.StreamConfig) (resultErr error) {
 	defer ra.closeFirstTokenBudget()
 	defer ra.closeProtocolStream(&resultErr)
-
-	response.Body = compatibleStreamBody(response)
-
-	// Hand off early heartbeat
 	ra.heartbeat.Hand()
-
-	// Determine first token timeout
-	var firstTokenTimeout time.Duration
+	cfg.Writer = ra.getStreamWriter()
+	cfg.HeartbeatInterval = streamHeartbeatInterval()
 	if ra.firstTokenTimeOutSec > 0 && ra.firstTokenBudget == nil {
-		firstTokenTimeout = time.Duration(ra.firstTokenTimeOutSec) * time.Second
+		cfg.FirstTokenTimeout = time.Duration(ra.firstTokenTimeOutSec) * time.Second
 	}
-
-	// Create StreamProcessor
-	processor := stream.NewStreamProcessor(stream.StreamConfig{
-		Source: withCacheRatio(stream.NewFramedSSESource(response.Body, maxSSEEventSize), ra.channel, true),
-		Transform: guardedStreamTransform(func(ctx context.Context, data []byte) ([]byte, error) {
-			if _, err := ra.transformStreamSSE(ctx, data); err != nil {
-				return nil, err
-			}
-			return mapResponseModelSSE(data, ra.requestModel, ra.observeResponseModelName), nil
-		}, true),
-		Writer:            ra.getStreamWriter(),
-		Context:           ctx,
-		FirstTokenTimeout: firstTokenTimeout,
-		HeartbeatInterval: streamHeartbeatInterval(),
-		BufferRawStream:   true,
-		TerminalEvents:    cfg.TerminalEvents,
-		OnEnd: func(ctx context.Context) ([]byte, error) {
-			_, err := ra.endProtocolStream(ctx)
-			return nil, err
-		},
-		OnFirstToken: func() {
-			ra.metrics.SetFirstTokenTime(time.Now())
-			ra.stopFirstTokenTimer()
-		},
-		OnFinish: func(ctx context.Context, rawStream []byte) error {
-			if len(rawStream) == 0 {
-				return stream.ErrEmptyUpstreamStream
-			}
-			// Collect response if configured
-			if cfg.CollectMetrics {
-				ra.collectResponse()
-			}
-
-			log.Debugf("passthrough stream end")
-			return nil
-		},
-	})
-
-	// Run processor
+	cfg.OnFirstToken = func() {
+		ra.metrics.SetFirstTokenTime(time.Now())
+		ra.stopFirstTokenTimer()
+	}
+	processor := stream.NewStreamProcessor(cfg)
 	err := processor.Run()
-
-	// Track payload written for metrics collection
 	if processor.PayloadWritten() {
 		ra.streamPayloadWritten.Store(true)
 	}
-
-	// Handle first token timeout specifically
-	if err != nil && strings.Contains(err.Error(), "first token timeout") {
-		_ = response.Body.Close()
-		return ra.firstTokenTimeoutError()
-	}
-
-	// Check for context cancellation with first token timeout
 	if err != nil {
-		if timeoutErr := ra.firstTokenTimeoutIfNeeded(ctx, err); timeoutErr != nil {
+		if strings.Contains(err.Error(), "first token timeout") {
+			return ra.firstTokenTimeoutError()
+		}
+		if timeoutErr := ra.firstTokenTimeoutIfNeeded(cfg.Context, err); timeoutErr != nil {
 			return timeoutErr
 		}
 	}
-
 	return err
 }
 
 func (ra *relayAttempt) transformStreamSSE(ctx context.Context, data []byte) ([]byte, error) {
-	var output bytes.Buffer
-	for event, err := range sse.Read(bytes.NewReader(data), &sse.ReadConfig{MaxEventSize: maxSSEEventSize}) {
-		if err != nil {
-			return nil, err
+	return ra.processStreamSSE(ctx, data, nil)
+}
+
+// FramedSSESource has already split the stream into complete events. For
+// the common single-data-line format borrow its bytes instead of creating a
+// second scanner. Delegate IDs, comments, multiline data and unusual framing
+// to the full SSE parser.
+func streamFrames(data []byte) iter.Seq2[model.StreamFrame, error] {
+	return func(yield func(model.StreamFrame, error) bool) {
+		if frame, ok := simpleSSEFrame(data); ok {
+			yield(frame, nil)
+			return
 		}
-		converted, err := ra.transformStreamFrame(ctx, model.StreamFrame{
-			Event: event.Type,
-			Data:  []byte(event.Data),
-			ID:    event.LastEventID,
-		})
-		if err != nil {
-			return nil, err
+		for event, err := range sse.Read(bytes.NewReader(data), &sse.ReadConfig{MaxEventSize: maxSSEEventSize}) {
+			frame := model.StreamFrame{Event: event.Type, Data: []byte(event.Data), ID: event.LastEventID}
+			if !yield(frame, err) {
+				return
+			}
 		}
-		output.Write(converted)
 	}
-	return output.Bytes(), nil
 }
 
-// transformStreamData 转换流式数据
-func (ra *relayAttempt) transformStreamData(ctx context.Context, data string) ([]byte, error) {
-	return ra.transformStreamFrame(ctx, model.StreamFrame{Data: []byte(data)})
+func simpleSSEFrame(data []byte) (model.StreamFrame, bool) {
+	var frame model.StreamFrame
+	if len(data) >= maxSSEEventSize {
+		return frame, false
+	}
+	if body, ok := bytes.CutSuffix(data, []byte("\n\n")); ok {
+		data = body
+	} else if body, ok := bytes.CutSuffix(data, []byte("\r\n\r\n")); ok {
+		data = body
+	} else {
+		return frame, false
+	}
+	if rest, ok := bytes.CutPrefix(data, []byte("event:")); ok {
+		name, next, found := bytes.Cut(rest, []byte("\n"))
+		name = bytes.TrimSuffix(name, []byte("\r"))
+		if !found || bytes.IndexByte(name, '\r') >= 0 {
+			return frame, false
+		}
+		frame.Event = string(bytes.TrimPrefix(name, []byte(" ")))
+		data = next
+	}
+	payload, ok := bytes.CutPrefix(data, []byte("data:"))
+	if !ok || bytes.ContainsAny(payload, "\r\n") {
+		return frame, false
+	}
+	frame.Data = bytes.TrimPrefix(payload, []byte(" "))
+	return frame, true
 }
 
-func (ra *relayAttempt) transformStreamFrame(ctx context.Context, frame model.StreamFrame) ([]byte, error) {
+// In passthrough mode consume the semantic events once for accounting, but
+// preserve the original comments, IDs, data lines and provider-specific fields.
+func (ra *relayAttempt) processStreamSSE(ctx context.Context, data []byte, observe func(model.StreamFrame)) ([]byte, error) {
+	var output []byte
+	for frame, err := range streamFrames(data) {
+		if err != nil {
+			return nil, err
+		}
+		converted, err := ra.transformStreamFrame(ctx, frame, observe != nil)
+		if err != nil {
+			return nil, err
+		}
+		if observe != nil {
+			observe(frame)
+		} else if len(output) == 0 {
+			output = converted
+		} else {
+			output = append(output, converted...)
+		}
+	}
+	if observe != nil {
+		return mapResponseModelSSE(data, ra.requestModel, nil), nil
+	}
+	return output, nil
+}
+
+func (ra *relayAttempt) transformStreamData(ctx context.Context, data []byte) ([]byte, error) {
+	return ra.transformStreamFrame(ctx, model.StreamFrame{Data: data}, false)
+}
+
+func (ra *relayAttempt) transformStreamFrame(ctx context.Context, frame model.StreamFrame, passthrough bool) ([]byte, error) {
 	ra.observeResponseModel(frame.Data)
 	if err := upstreamPayloadError(frame.Data, frame.Event); err != nil {
 		return nil, err
@@ -189,10 +196,9 @@ func (ra *relayAttempt) transformStreamFrame(ctx context.Context, frame model.St
 		return nil, err
 	}
 	if ok {
-		return ra.encodeInboundStreamEvents(ctx, events)
+		return ra.encodeInboundStreamEvents(ctx, events, passthrough)
 	}
-
-	internalStream, err := ra.decodeOutboundStreamResponse(ctx, frame.Data)
+	internalStream, err := ra.outAdapter.TransformStream(ctx, frame.Data)
 	if err != nil {
 		log.Warnf("failed to transform stream: %v", err)
 		return nil, err
@@ -200,12 +206,7 @@ func (ra *relayAttempt) transformStreamFrame(ctx context.Context, frame model.St
 	if internalStream == nil {
 		return nil, nil
 	}
-
 	return ra.encodeInboundStreamResponse(ctx, internalStream)
-}
-
-func (ra *relayAttempt) decodeOutboundStreamEvents(ctx context.Context, data []byte) ([]model.StreamEvent, bool, error) {
-	return ra.decodeOutboundStreamFrame(ctx, model.StreamFrame{Data: data})
 }
 
 func (ra *relayAttempt) decodeOutboundStreamFrame(ctx context.Context, frame model.StreamFrame) ([]model.StreamEvent, bool, error) {
@@ -228,6 +229,10 @@ func (ra *relayAttempt) decodeOutboundStreamFrame(ctx context.Context, frame mod
 }
 
 func (ra *relayAttempt) endProtocolStream(ctx context.Context) ([]byte, error) {
+	return ra.finishProtocolStream(ctx, false)
+}
+
+func (ra *relayAttempt) finishProtocolStream(ctx context.Context, passthrough bool) ([]byte, error) {
 	adapter, ok := ra.outAdapter.(model.OutboundStreamFrameTransformer)
 	if !ok {
 		return nil, nil
@@ -237,7 +242,7 @@ func (ra *relayAttempt) endProtocolStream(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ra.encodeInboundStreamEvents(ctx, events)
+	return ra.encodeInboundStreamEvents(ctx, events, passthrough)
 }
 
 func (ra *relayAttempt) closeProtocolStream(resultErr *error) {
@@ -260,7 +265,7 @@ func (ra *relayAttempt) closeProtocolStream(resultErr *error) {
 	}
 }
 
-func (ra *relayAttempt) encodeInboundStreamEvents(ctx context.Context, events []model.StreamEvent) ([]byte, error) {
+func (ra *relayAttempt) encodeInboundStreamEvents(ctx context.Context, events []model.StreamEvent, passthrough bool) ([]byte, error) {
 	for _, event := range events {
 		if event.Error != nil {
 			return nil, newUpstreamResponseError(event.Error.Detail, event.Error.StatusCode)
@@ -271,6 +276,11 @@ func (ra *relayAttempt) encodeInboundStreamEvents(ctx context.Context, events []
 	}
 	if len(events) == 0 {
 		return nil, nil
+	}
+	if passthrough {
+		if observer, ok := ra.inAdapter.(model.InboundPassthroughObserver); ok {
+			return nil, observer.ObserveStreamEvents(ctx, events)
+		}
 	}
 	inEventAdapter, ok := ra.inAdapter.(model.InboundStreamEventTransformer)
 	if !ok {
@@ -284,10 +294,6 @@ func (ra *relayAttempt) encodeInboundStreamEvents(ctx context.Context, events []
 	return mapResponseModelSSE(inStream, ra.requestModel, nil), nil
 }
 
-func (ra *relayAttempt) decodeOutboundStreamResponse(ctx context.Context, data []byte) (*model.InternalLLMResponse, error) {
-	return ra.outAdapter.TransformStream(ctx, data)
-}
-
 func (ra *relayAttempt) encodeInboundStreamResponse(ctx context.Context, internalStream *model.InternalLLMResponse) ([]byte, error) {
 	if internalStream.Error != nil {
 		return nil, newUpstreamResponseError(internalStream.Error.Detail, internalStream.Error.StatusCode)
@@ -298,45 +304,6 @@ func (ra *relayAttempt) encodeInboundStreamResponse(ctx context.Context, interna
 		return nil, err
 	}
 	return mapResponseModelSSE(inStream, ra.requestModel, nil), nil
-}
-
-// handleResponse 处理非流式响应
-func (ra *relayAttempt) handleResponse(ctx context.Context, response *http.Response) error {
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
-	}
-	if err := upstreamPayloadError(body, ""); err != nil {
-		return err
-	}
-	ra.observeResponseModel(body)
-	body = newCacheRatioOverride(ra.channel).rewriteJSON(body)
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	internalResponse, err := ra.outAdapter.TransformResponse(ctx, response)
-	if err != nil {
-		log.Warnf("failed to transform response: %v", err)
-		return fmt.Errorf("failed to transform outbound response: %w", err)
-	}
-
-	// Issue #100: hollow 200 bodies (empty id/model/choices) used to be forwarded
-	// as success and killed local sessions. Treat as retryable upstream failure
-	// before anything is written to the client.
-	if internalResponse != nil && internalResponse.Error != nil {
-		return newUpstreamResponseError(internalResponse.Error.Detail, internalResponse.Error.StatusCode)
-	}
-	if isEmptyUpstreamResponse(internalResponse) {
-		log.Warnf("empty upstream response from channel %s", ra.channel.Name)
-		return ErrEmptyUpstreamResponse
-	}
-
-	inResponse, err := ra.inAdapter.TransformResponse(ctx, internalResponse)
-	if err != nil {
-		log.Warnf("failed to transform response: %v", err)
-		return fmt.Errorf("failed to transform inbound response: %w", err)
-	}
-
-	ra.c.Data(http.StatusOK, "application/json", mapResponseModelJSON(inResponse, ra.requestModel, nil))
-	return nil
 }
 
 // isEmptyUpstreamResponse reports whether a non-stream internal response has no
@@ -387,22 +354,6 @@ func (ra *relayAttempt) collectResponse() {
 	ra.metrics.SetInternalResponse(internalResponse, actualModel)
 }
 
-// responsesPassthroughTerminalEvents / anthropicPassthroughTerminalEvents 定义各协议
-// SSE 流的终态事件类型；缓存流中出现终态事件即视为上游响应已完整送达。
-var (
-	responsesPassthroughTerminalEvents = map[string]struct{}{
-		"response.completed":  {},
-		"response.done":       {},
-		"response.failed":     {},
-		"response.incomplete": {},
-		"error":               {},
-	}
-	anthropicPassthroughTerminalEvents = map[string]struct{}{
-		"message_stop": {},
-		"error":        {},
-	}
-)
-
 type sniffedStreamBody struct {
 	io.Closer
 	reader      io.Reader
@@ -447,32 +398,4 @@ func (body *sniffedStreamBody) sniff() error {
 		return err
 	}
 	return fmt.Errorf("upstream returned non-SSE content-type %q for stream request: %s", body.contentType, string(prefix))
-}
-
-// streamReachedTerminalEvent 报告缓存的原始 SSE 流是否已包含协议终态事件。
-// 客户端 SDK 收到终态事件后会立即断连而不等上游 EOF，断连取消会沿出站请求
-// 传播打断上游读取；此时读取被取消不代表流未完成。
-func streamReachedTerminalEvent(rawStream []byte, terminalTypes map[string]struct{}) bool {
-	if len(rawStream) == 0 {
-		return false
-	}
-	readCfg := &sse.ReadConfig{MaxEventSize: maxSSEEventSize}
-	for ev, err := range sse.Read(bytes.NewReader(rawStream), readCfg) {
-		if err != nil {
-			break
-		}
-		typ := strings.TrimSpace(ev.Type)
-		if typ == "" {
-			var head struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal([]byte(ev.Data), &head) == nil {
-				typ = head.Type
-			}
-		}
-		if _, ok := terminalTypes[typ]; ok {
-			return true
-		}
-	}
-	return false
 }

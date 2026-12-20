@@ -1,15 +1,15 @@
 package model
 
 type StatsMetrics struct {
-	InputToken     int64   `json:"input_token" gorm:"bigint"`
-	OutputToken    int64   `json:"output_token" gorm:"bigint"`
-	CacheReadToken int64   `json:"cache_read_token" gorm:"bigint"`  // prompt cache / cache-read tokens (issue #112)
-	CacheWriteToken int64  `json:"cache_write_token" gorm:"bigint"` // cache-write tokens
-	InputCost      float64 `json:"input_cost" gorm:"type:real"`
-	OutputCost     float64 `json:"output_cost" gorm:"type:real"`
-	WaitTime       int64   `json:"wait_time" gorm:"bigint"`
-	RequestSuccess int64   `json:"request_success" gorm:"bigint"`
-	RequestFailed  int64   `json:"request_failed" gorm:"bigint"`
+	InputToken      int64   `json:"input_token" gorm:"bigint"`
+	OutputToken     int64   `json:"output_token" gorm:"bigint"`
+	CacheReadToken  int64   `json:"cache_read_token" gorm:"bigint"`  // prompt cache / cache-read tokens (issue #112)
+	CacheWriteToken int64   `json:"cache_write_token" gorm:"bigint"` // cache-write tokens
+	InputCost       float64 `json:"input_cost" gorm:"type:real"`
+	OutputCost      float64 `json:"output_cost" gorm:"type:real"`
+	WaitTime        int64   `json:"wait_time" gorm:"bigint"`
+	RequestSuccess  int64   `json:"request_success" gorm:"bigint"`
+	RequestFailed   int64   `json:"request_failed" gorm:"bigint"`
 }
 
 type StatsTotal struct {
@@ -18,8 +18,8 @@ type StatsTotal struct {
 }
 
 type StatsHourly struct {
-	Hour int    `json:"hour" gorm:"primaryKey"`
-	Date string `json:"date" gorm:"not null"` // 记录最后更新日期，格式：20060102
+	Hour int    `json:"hour" gorm:"primaryKey;autoIncrement:false"` // 0 表示午夜，必须按原值写入
+	Date string `json:"date" gorm:"not null"`                       // 记录最后更新日期，格式：20060102
 	StatsMetrics
 }
 

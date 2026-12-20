@@ -3,7 +3,9 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xuanli27/octopus/internal/conf"
@@ -12,6 +14,7 @@ import (
 	"github.com/xuanli27/octopus/internal/price"
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/utils/log"
+	"github.com/xuanli27/octopus/internal/utils/safe"
 	"github.com/xuanli27/octopus/internal/utils/tokenizer"
 )
 
@@ -41,6 +44,7 @@ type RelayMetrics struct {
 	WSRecovery  *model.RelayLogWSRecovery
 
 	TransportInputTokens *int
+	transportCount       func() int
 	BillInputTokens      *int
 	CacheReadTokens      *int
 	CacheWriteTokens     *int
@@ -68,6 +72,14 @@ func (m *RelayMetrics) SetFirstTokenTime(t time.Time) {
 }
 
 func (m *RelayMetrics) SetTransportRequestPayload(payload []byte, modelName string) {
+	m.recordTransportModel(payload, modelName)
+	if len(payload) > 0 {
+		m.TransportInputTokens = intPtr(tokenizer.CountTokens(string(payload), modelName))
+	}
+}
+
+func (m *RelayMetrics) recordTransportModel(payload []byte, modelName string) {
+	m.TransportInputTokens, m.transportCount = nil, nil
 	m.UpstreamRequestModel = strings.TrimSpace(modelName)
 	var request struct {
 		Model string `json:"model"`
@@ -75,11 +87,37 @@ func (m *RelayMetrics) SetTransportRequestPayload(payload []byte, modelName stri
 	if json.Unmarshal(payload, &request) == nil && strings.TrimSpace(request.Model) != "" {
 		m.UpstreamRequestModel = strings.TrimSpace(request.Model)
 	}
-	if len(payload) == 0 {
+}
+
+// Overlap large counts with upstream I/O. A saturated relay defers the work
+// until accounting, instead of queuing more goroutines or dropping an estimate.
+var tokenCountSlots = make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
+
+func (m *RelayMetrics) startTransportCount(payload []byte, modelName string) {
+	if len(payload) < 4096 {
+		m.SetTransportRequestPayload(payload, modelName)
 		return
 	}
-	count := tokenizer.CountTokens(string(payload), modelName)
-	m.TransportInputTokens = intPtr(count)
+	m.recordTransportModel(payload, modelName)
+	count := sync.OnceValue(func() int {
+		return tokenizer.CountTokens(string(payload), modelName)
+	})
+	m.transportCount = count
+	select {
+	case tokenCountSlots <- struct{}{}:
+		safe.Go("transport-token-count", func() {
+			defer func() { <-tokenCountSlots }()
+			count()
+		})
+	default:
+	}
+}
+
+func (m *RelayMetrics) finishTransportCount() {
+	if m.transportCount != nil {
+		m.TransportInputTokens = intPtr(m.transportCount())
+		m.transportCount = nil
+	}
 }
 
 func (m *RelayMetrics) SetWSMode(mode model.RelayLogWSMode) {
@@ -104,6 +142,7 @@ func (m *RelayMetrics) SetWSRecovery(recovery model.RelayLogWSRecovery) {
 }
 
 func (m *RelayMetrics) SetInternalResponse(resp *transformerModel.InternalLLMResponse, actualModel string) {
+	m.finishTransportCount()
 	m.InternalResponse = resp
 	m.ActualModel = actualModel
 
@@ -150,6 +189,7 @@ func (m *RelayMetrics) Save(ctx context.Context, success bool, err error, attemp
 }
 
 func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, err error, attempts []model.ChannelAttempt, updateChannelStats bool) {
+	m.finishTransportCount()
 	if m.UpstreamFailed {
 		success = false
 		m.Stats.InputToken, m.Stats.OutputToken = 0, 0

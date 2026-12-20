@@ -36,6 +36,33 @@ func setupChannelUsageTest(t *testing.T) (context.Context, *model.Channel) {
 	return ctx, channel
 }
 
+func TestChannelKeyOverlappingAttemptsPreserveCost(t *testing.T) {
+	ctx, channel := setupChannelUsageTest(t)
+	snapshot, err := ChannelGet(channel.ID, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := snapshot.Keys[0]
+	for _, cost := range []float64{1.25, 2.5, 0} {
+		if cost == 0 {
+			key.StatusCode = 503
+		}
+		if err := ChannelKeyRecordUsage(key, cost); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ChannelKeySaveDB(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var saved model.ChannelKey
+	if err := db.GetDB().First(&saved, key.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.TotalCost != key.TotalCost+3.75 || saved.StatusCode != 503 {
+		t.Fatalf("saved cost=%f, status=%d", saved.TotalCost, saved.StatusCode)
+	}
+}
+
 func TestChannelEditPreservesPendingKeyUsage(t *testing.T) {
 	for _, operation := range []string{"rename", "key settings", "add and delete", "lookup by name"} {
 		t.Run(operation, func(t *testing.T) {

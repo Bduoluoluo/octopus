@@ -28,9 +28,14 @@ type responseItemState struct {
 	item      wire.Item
 	started   bool
 	stopped   bool
-	arguments string
-	text      map[string]string
+	arguments strings.Builder
+	text      map[responseTextKey]*strings.Builder
 	citations map[string]bool
+}
+
+type responseTextKey struct {
+	kind     string
+	position int
 }
 
 func (outbound *ResponseOutbound) ResetStream() {
@@ -94,7 +99,8 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 	if err := json.Unmarshal(data, &event); err != nil {
 		return nil, fmt.Errorf("decode responses frame: %w", err)
 	}
-	if event.Type == "" {
+	needsEventType := event.Type == ""
+	if needsEventType {
 		event.Type = frame.Event
 	}
 	if event.Type == "" {
@@ -137,7 +143,7 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 	base.OutputIndex = &index
 	item := state.items[index]
 	if item == nil {
-		item = &responseItemState{text: make(map[string]string)}
+		item = &responseItemState{}
 		state.items[index] = item
 	}
 	if event.Item != nil && event.Item.ID != "" {
@@ -336,19 +342,18 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 		} else if len(outbound.toolCallIndexes) > 0 {
 			stop.StopReason = model.ParseFinishReason("tool_calls")
 		}
-		raw, err := outbound.rawOutputItems()
-		if err != nil {
-			return nil, err
-		}
+		var output []wire.Item
 		if event.Response != nil && len(event.Response.Output) > 0 {
-			output := make([]wire.Item, len(event.Response.Output))
+			output = make([]wire.Item, len(event.Response.Output))
 			for position := range output {
 				output[position] = outbound.outputItems[position]
 			}
-			raw, err = json.Marshal(output)
-			if err != nil {
-				return nil, err
-			}
+		} else {
+			output = outbound.orderedOutputItems()
+		}
+		raw, err := json.Marshal(output)
+		if err != nil {
+			return nil, err
 		}
 		stop.ProviderExtensions = &model.ProviderExtensions{OpenAI: &model.OpenAIExtension{RawResponseItems: raw}}
 		if state.corrected || event.Response != nil && len(event.Response.Output) > 0 {
@@ -372,14 +377,25 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 	if event.Response != nil && event.Response.Usage != nil && !state.terminal {
 		emit(model.StreamEventKindUsageDelta).Usage = state.usage
 	}
-	var rawFrame model.ProtocolFields
-	if err := json.Unmarshal(data, &rawFrame); err != nil {
-		return nil, err
-	}
-	rawFrame["type"], _ = json.Marshal(event.Type)
-	raw, err := json.Marshal(rawFrame)
-	if err != nil {
-		return nil, err
+	// Native frames already contain the original provider fields. Only rebuild
+	// the object when the event type came from the SSE envelope.
+	var raw json.RawMessage
+	if needsEventType {
+		var fields model.ProtocolFields
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return nil, err
+		}
+		if fields == nil {
+			return nil, fmt.Errorf("responses frame must be an object")
+		}
+		fields["type"], _ = json.Marshal(event.Type)
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	} else {
+		raw = bytes.Clone(data)
 	}
 	if nativeOnly {
 		native := emit(model.StreamEventKindNativeItem)
@@ -431,15 +447,7 @@ func (outbound *ResponseOutbound) consumeArguments(index int, value string, done
 		event.ToolCall = &tool
 		*events = append(*events, event)
 	}
-	delta := value
-	if done {
-		delta = outbound.snapshotSuffix(state.arguments, value)
-	} else {
-		state.arguments += value
-	}
-	if done && value != "" {
-		state.arguments = value
-	}
+	delta := outbound.accumulate(&state.arguments, value, done)
 	if delta != "" {
 		fragment := tool
 		fragment.Function.Arguments = ""
@@ -450,42 +458,70 @@ func (outbound *ResponseOutbound) consumeArguments(index int, value string, done
 		*events = append(*events, event)
 	}
 	if state.item.Type == "custom_tool_call" {
-		value := state.arguments
+		value := state.arguments.String()
 		state.item.Input = &value
 	} else {
-		state.item.Arguments = state.arguments
+		state.item.Arguments = state.arguments.String()
 	}
 	outbound.outputItems[index] = state.item
 	return nil
 }
 
-func (outbound *ResponseOutbound) snapshotSuffix(previous, final string) string {
-	if final == "" {
+// A done event contains a snapshot. Emit only the missing suffix. A correction
+// replaces the stored value without replaying text already sent to the client.
+func (outbound *ResponseOutbound) accumulate(buffer *strings.Builder, value string, done bool) string {
+	if value == "" {
 		return ""
 	}
-	if strings.HasPrefix(final, previous) {
-		return strings.TrimPrefix(final, previous)
+	if done {
+		suffix, ok := strings.CutPrefix(value, buffer.String())
+		if !ok {
+			outbound.frameState.corrected = true
+			buffer.Reset()
+			buffer.WriteString(value)
+			return ""
+		}
+		value = suffix
 	}
-	outbound.frameState.corrected = true
-	return ""
+	buffer.WriteString(value)
+	return value
+}
+
+// Deltas may arrive before their block. Bound only the number of missing
+// slots, so a corrupt index cannot allocate a huge zero-filled slice.
+func (state *responseItemState) partPosition(index *int, reasoning bool) (int, error) {
+	if index == nil {
+		return 0, nil
+	}
+	const maxMissingParts = 1024
+	count := 0
+	if reasoning {
+		count = len(state.item.Summary)
+	} else if state.item.Content != nil {
+		count = len(state.item.Content.Items)
+	}
+	if *index < 0 || *index > count+maxMissingParts {
+		return 0, fmt.Errorf("invalid responses part index %d after %d parts", *index, count)
+	}
+	return *index, nil
 }
 
 func (outbound *ResponseOutbound) consumeText(index int, contentIndex *int, kind, value string, done bool, base model.StreamEvent, events *[]model.StreamEvent) error {
 	state := outbound.frameState.items[index]
-	position := 0
-	if contentIndex != nil {
-		position = *contentIndex
+	position, err := state.partPosition(contentIndex, kind == "reasoning")
+	if err != nil {
+		return err
 	}
-	key := fmt.Sprintf("%s:%d", kind, position)
-	delta := value
-	if done {
-		delta = outbound.snapshotSuffix(state.text[key], value)
-		if value != "" {
-			state.text[key] = value
-		}
-	} else {
-		state.text[key] += value
+	if state.text == nil {
+		state.text = make(map[responseTextKey]*strings.Builder)
 	}
+	key := responseTextKey{kind: kind, position: position}
+	buffer := state.text[key]
+	if buffer == nil {
+		buffer = new(strings.Builder)
+		state.text[key] = buffer
+	}
+	delta := outbound.accumulate(buffer, value, done)
 	if delta != "" {
 		event := base
 		event.ContentIndex = &position
@@ -506,7 +542,7 @@ func (outbound *ResponseOutbound) consumeText(index int, contentIndex *int, kind
 		for len(state.item.Summary) <= position {
 			state.item.Summary = append(state.item.Summary, wire.ReasoningSummary{Type: "summary_text"})
 		}
-		state.item.Summary[position].Text = state.text[key]
+		state.item.Summary[position].Text = buffer.String()
 	} else {
 		if state.item.Type == "" {
 			state.item.Type = "message"
@@ -520,7 +556,7 @@ func (outbound *ResponseOutbound) consumeText(index int, contentIndex *int, kind
 		}
 		part := &state.item.Content.Items[position]
 		part.Type = kind
-		text := state.text[key]
+		text := buffer.String()
 		if kind == "refusal" {
 			part.Refusal = &text
 		} else {
@@ -534,7 +570,7 @@ func (outbound *ResponseOutbound) consumeText(index int, contentIndex *int, kind
 func (outbound *ResponseOutbound) consumeItem(index int, value wire.Item, done bool, base model.StreamEvent, events *[]model.StreamEvent) error {
 	state := outbound.frameState.items[index]
 	if state == nil {
-		state = &responseItemState{text: make(map[string]string)}
+		state = &responseItemState{}
 		outbound.frameState.items[index] = state
 	}
 	if value.ID != "" {
@@ -609,10 +645,6 @@ func (outbound *ResponseOutbound) consumeItem(index int, value wire.Item, done b
 			}
 		}
 	}
-	state.item = value
-	if value.Type == "function_call" {
-		state.item.Arguments = state.arguments
-	}
 	if done {
 		state.stopped = true
 	}
@@ -620,7 +652,7 @@ func (outbound *ResponseOutbound) consumeItem(index int, value wire.Item, done b
 	return nil
 }
 
-func (outbound *ResponseOutbound) rawOutputItems() (json.RawMessage, error) {
+func (outbound *ResponseOutbound) orderedOutputItems() []wire.Item {
 	indices := make([]int, 0, len(outbound.outputItems))
 	for index := range outbound.outputItems {
 		indices = append(indices, index)
@@ -630,7 +662,7 @@ func (outbound *ResponseOutbound) rawOutputItems() (json.RawMessage, error) {
 	for _, index := range indices {
 		items = append(items, outbound.outputItems[index])
 	}
-	return json.Marshal(items)
+	return items
 }
 
 func (outbound *ResponseOutbound) consumeCitation(index int, contentIndex *int, citation model.ContentCitation, base model.StreamEvent, events *[]model.StreamEvent) error {
@@ -638,9 +670,9 @@ func (outbound *ResponseOutbound) consumeCitation(index int, contentIndex *int, 
 	if state.citations == nil {
 		state.citations = make(map[string]bool)
 	}
-	position := 0
-	if contentIndex != nil {
-		position = *contentIndex
+	position, err := state.partPosition(contentIndex, false)
+	if err != nil {
+		return err
 	}
 	raw, err := json.Marshal(citation)
 	if err != nil {

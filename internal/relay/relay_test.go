@@ -1338,7 +1338,11 @@ func TestForwardViaWSReconnectsContinuationAfterReadFailureBeforeFirstEvent(t *t
 	if !strings.Contains(writer.Body.String(), `"response.completed"`) {
 		t.Fatalf("expected ws reconnect stream to complete, got %s", writer.Body.String())
 	}
-	wsUpstreamPool.Remove(newWSPoolKey(channel.ID, channel.Keys[0].ID, buildUpstreamWSHeaders(c.Request.Header, channel, channel.Keys[0].ChannelKey)))
+	poolKey := newWSPoolKey(channel.ID, channel.Keys[0].ID, buildUpstreamWSHeaders(c.Request.Header, channel, channel.Keys[0].ChannelKey))
+	if count := wsUpstreamPool.pooledConnCount(poolKey); count != 1 {
+		t.Fatalf("expected only the replacement connection in the pool, got %d", count)
+	}
+	wsUpstreamPool.Remove(poolKey)
 }
 
 func TestForwardDoesNotUseWSForFreshHTTPIngress(t *testing.T) {
@@ -1921,7 +1925,6 @@ func setupRelayTestDB(t *testing.T) context.Context {
 		_ = dbpkg.Close()
 	}
 	balancer.Reset()
-	resetWSConversationStateStore()
 	resetWSResponseConnStateForTest()
 	resetWSAffinityStoreForTest()
 	resetWSUpstreamPool()
@@ -1935,7 +1938,6 @@ func setupRelayTestDB(t *testing.T) context.Context {
 	}
 	t.Cleanup(func() {
 		balancer.Reset()
-		resetWSConversationStateStore()
 		resetWSResponseConnStateForTest()
 		resetWSAffinityStoreForTest()
 		resetWSUpstreamPool()

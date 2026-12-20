@@ -151,7 +151,7 @@ func TestResponsesReplayStateToSticky(t *testing.T) {
 		ChannelKeyID: 25,
 	}
 
-	sticky := responsesReplayStateToSticky(state)
+	sticky := wsConversationStateToSticky(state)
 	if sticky == nil {
 		t.Fatal("expected sticky entry, got nil")
 	}
@@ -163,14 +163,14 @@ func TestResponsesReplayStateToSticky(t *testing.T) {
 	}
 
 	// Nil state
-	sticky = responsesReplayStateToSticky(nil)
+	sticky = wsConversationStateToSticky(nil)
 	if sticky != nil {
 		t.Fatalf("expected nil sticky for nil state, got %+v", sticky)
 	}
 
 	// Invalid channel ID
 	invalidState := &wsConversationState{ChannelID: 0}
-	sticky = responsesReplayStateToSticky(invalidState)
+	sticky = wsConversationStateToSticky(invalidState)
 	if sticky != nil {
 		t.Fatalf("expected nil sticky for invalid channel ID, got %+v", sticky)
 	}

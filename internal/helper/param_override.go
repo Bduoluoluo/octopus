@@ -1,12 +1,12 @@
 package helper
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
+
+	"github.com/xuanli27/octopus/internal/protocol/shared"
 )
 
 // ApplyParamOverride merges a JSON-object override into an outbound JSON request body.
@@ -16,44 +16,27 @@ func ApplyParamOverride(request *http.Request, paramOverride *string) error {
 		return nil
 	}
 
-	body, err := io.ReadAll(request.Body)
+	var override map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(*paramOverride), &override); err != nil || len(override) == 0 {
+		return nil
+	}
+	body, err := shared.ReadBody(request.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read request body: %w", err)
 	}
-
-	restoreBody := func() {
-		request.Body = io.NopCloser(bytes.NewReader(body))
-		request.ContentLength = int64(len(body))
-		request.GetBody = func() (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(body)), nil
-		}
-	}
-
-	var bodyMap map[string]any
-	if err := json.Unmarshal(body, &bodyMap); err != nil {
-		restoreBody()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		shared.SetRequestBody(request, body)
 		return nil
 	}
-
-	var override map[string]any
-	if err := json.Unmarshal([]byte(*paramOverride), &override); err != nil {
-		restoreBody()
-		return nil
-	}
-
 	for key, value := range override {
-		bodyMap[key] = value
+		fields[key] = value
 	}
-
-	modifiedBody, err := json.Marshal(bodyMap)
+	modified, err := json.Marshal(fields)
 	if err != nil {
+		shared.SetRequestBody(request, body)
 		return fmt.Errorf("failed to marshal request body with param override: %w", err)
 	}
-
-	request.Body = io.NopCloser(bytes.NewReader(modifiedBody))
-	request.ContentLength = int64(len(modifiedBody))
-	request.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(modifiedBody)), nil
-	}
+	shared.SetRequestBody(request, modified)
 	return nil
 }

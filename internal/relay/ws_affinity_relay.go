@@ -15,7 +15,7 @@ func (ra *relayAttempt) recordSuccessfulWSAffinity(pc *pooledConn) {
 	if responseID == "" {
 		return
 	}
-	ttl := wsAffinityTTL(ra.groupSessionTTL)
+	ttl := wsConversationStateTTL(ra.groupSessionTTL)
 	bindWSResponseConn(responseID, pc.id, ttl)
 	if ra.apiKeyID <= 0 || ra.groupID <= 0 || strings.TrimSpace(ra.requestModel) == "" {
 		return
