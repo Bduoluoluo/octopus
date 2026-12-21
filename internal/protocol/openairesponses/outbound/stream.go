@@ -96,7 +96,7 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 		return nil, nil
 	}
 	var event wire.StreamEvent
-	if err := json.Unmarshal(data, &event); err != nil {
+	if err := event.UnmarshalJSON(data); err != nil {
 		return nil, fmt.Errorf("decode responses frame: %w", err)
 	}
 	needsEventType := event.Type == ""
@@ -114,7 +114,7 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 			outbound.streamModel = event.Response.Model
 		}
 		if event.Response.Usage != nil {
-			state.usage = convertResponsesUsage(event.Response.Usage)
+			state.usage = event.Response.Usage.ToLLMUsage()
 		}
 	}
 	base := model.StreamEvent{ID: outbound.streamID, Model: outbound.streamModel, OutputIndex: &event.OutputIndex, ContentIndex: event.ContentIndex, SequenceNumber: &event.SequenceNumber, ItemID: stringValue(event.ItemID), CallID: event.CallID}
@@ -357,11 +357,7 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 		}
 		stop.ProviderExtensions = &model.ProviderExtensions{OpenAI: &model.OpenAIExtension{RawResponseItems: raw}}
 		if state.corrected || event.Response != nil && len(event.Response.Output) > 0 {
-			var output []wire.Item
-			if err := json.Unmarshal(raw, &output); err != nil {
-				return nil, err
-			}
-			snapshot := convertToLLMResponseFromResponses(&ResponsesResponse{Output: output})
+			snapshot := buildResponsesResult(&ResponsesResponse{Output: output}, false)
 			if len(snapshot.Choices) > 0 {
 				stop.Message = snapshot.Choices[0].Message
 			}
@@ -376,6 +372,11 @@ func (outbound *ResponseOutbound) TransformStreamFrame(ctx context.Context, fram
 	}
 	if event.Response != nil && event.Response.Usage != nil && !state.terminal {
 		emit(model.StreamEventKindUsageDelta).Usage = state.usage
+	}
+	// Only plain text can safely omit the native provenance used for
+	// signatures, native tools and terminal response validation.
+	if frame.ObserveOnly && event.Type == "response.output_text.delta" && len(events) == 1 && events[0].Kind == model.StreamEventKindTextDelta {
+		return events, nil
 	}
 	// Native frames already contain the original provider fields. Only rebuild
 	// the object when the event type came from the SSE envelope.

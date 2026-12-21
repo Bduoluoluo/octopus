@@ -1,6 +1,7 @@
 package op
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/xuanli27/octopus/internal/model"
@@ -35,5 +36,40 @@ func TestStatsModelNameUpdateAggregates(t *testing.T) {
 	}
 	if list[0].Name != "gpt-4o" {
 		t.Fatalf("name: %q", list[0].Name)
+	}
+}
+
+func TestConcurrentBillingStatsKeepAllUpdates(t *testing.T) {
+	const id = 87342
+	const name = "concurrent-billing-87342"
+	statsModelID := statsModelNameID(name)
+	t.Cleanup(func() {
+		statsModelCache.Del(statsModelID)
+		statsChannelCache.Del(id)
+		statsAPIKeyCache.Del(id)
+		delete(statsModelCacheNeedUpdate, statsModelID)
+		delete(statsChannelCacheNeedUpdate, id)
+		delete(statsAPIKeyCacheNeedUpdate, id)
+	})
+	const workers, perWorker = 12, 100
+	var group sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			delta := model.StatsMetrics{InputToken: 1, OutputCost: 0.25}
+			for j := 0; j < perWorker; j++ {
+				_ = StatsChannelUpdate(id, delta)
+				_ = StatsModelNameUpdate(name, id, delta)
+				_ = StatsAPIKeyUpdate(id, delta)
+			}
+		}()
+	}
+	group.Wait()
+	entry, _ := statsModelCache.Get(statsModelID)
+	for _, got := range []model.StatsMetrics{StatsChannelGet(id).StatsMetrics, StatsAPIKeyGet(id).StatsMetrics, entry.StatsMetrics} {
+		if got.InputToken != workers*perWorker || got.OutputCost != workers*perWorker*0.25 {
+			t.Fatalf("lost concurrent update: %+v", got)
+		}
 	}
 }

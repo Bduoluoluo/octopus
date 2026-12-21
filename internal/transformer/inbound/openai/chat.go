@@ -8,7 +8,7 @@ import (
 )
 
 type ChatInbound struct {
-	encoder        openaichat.StreamEncoder
+	Encoder        openaichat.StreamEncoder
 	storedResponse *model.InternalLLMResponse
 }
 
@@ -30,17 +30,17 @@ func chatResponseUsage(response *model.InternalLLMResponse) *model.InternalLLMRe
 }
 
 func (inbound *ChatInbound) TransformStreamEvents(ctx context.Context, events []model.StreamEvent) ([]byte, error) {
-	return inbound.encoder.Push(ctx, events)
+	return inbound.Encoder.Push(ctx, events)
 }
 
 func (inbound *ChatInbound) GetInternalResponse(ctx context.Context) (*model.InternalLLMResponse, error) {
 	if inbound.storedResponse != nil {
 		return inbound.storedResponse, nil
 	}
-	return inbound.encoder.Response(), nil
+	return inbound.Encoder.Response(), nil
 }
 
 func (inbound *ChatInbound) ResetStream() {
 	inbound.storedResponse = nil
-	inbound.encoder.Reset()
+	inbound.Encoder.Reset()
 }

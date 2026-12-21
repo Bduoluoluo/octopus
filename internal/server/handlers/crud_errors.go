@@ -38,10 +38,4 @@ const (
 	codeGroupPresetUpdateFailed      = "group.preset.update_failed"
 	codeGroupPresetDeleteFailed      = "group.preset.delete_failed"
 	codeGroupPresetActivateFailed    = "group.preset.activate_failed"
-
-	codeModelPriceUpdateFailed = "model.price_update_failed"
-	codeModelPriceDeleteFailed = "model.price_delete_failed"
-	codeModelCreateFailed      = "model.create_failed"
-	codeModelUpdateFailed      = "model.update_failed"
-	codeModelDeleteFailed      = "model.delete_failed"
 )

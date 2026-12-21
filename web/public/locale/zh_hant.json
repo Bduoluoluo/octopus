@@ -61,13 +61,11 @@
     "channel": "供應源",
     "group": "路由",
     "key": "金鑰",
-    "model": "價格",
     "log": "流量",
     "setting": "設定",
     "connect": "接入",
     "route": "路由",
-    "traffic": "流量",
-    "more": "更多"
+    "traffic": "流量"
   },
   "toolbar": {
     "popover": {
@@ -458,47 +456,20 @@
         "clearing": "清空中..."
       },
       "clearSuccess": "日誌已清空",
-      "clearFailed": "清空失敗"
+      "clearFailed": "清空失敗",
+      "content": {
+        "label": "日誌內文",
+        "metadata": "僅記錄摘要",
+        "errors": "僅失敗時儲存內文",
+        "full": "儲存全部內文",
+        "hint": "僅影響新日誌。摘要保留模型、用量、費用和錯誤資訊。錯誤可能包含上游回傳的片段。儲存請求和回應內文會增加記憶體與磁碟用量。"
+      }
     },
     "network": {
       "title": "網路與服務"
     },
     "reliability": {
       "title": "可靠性"
-    },
-    "syncTasks": {
-      "title": "同步與定時任務",
-      "intervalPlaceholder": "間隔（小時）",
-      "last": "上次",
-      "never": "從未執行",
-      "llmSync": {
-        "label": "供應源同步",
-        "button": "立即同步",
-        "pending": "同步中...",
-        "success": "供應源同步成功",
-        "failed": "供應源同步失敗"
-      },
-      "llmPrice": {
-        "label": "模型價格更新",
-        "button": "立即更新",
-        "pending": "更新中...",
-        "success": "價格更新成功",
-        "failed": "價格更新失敗"
-      },
-      "siteSync": {
-        "label": "站點全量同步",
-        "button": "立即同步",
-        "pending": "同步中...",
-        "success": "已觸發後台站點全量同步",
-        "failed": "觸發同步失敗"
-      },
-      "siteCheckin": {
-        "label": "站點全量簽到",
-        "button": "立即簽到",
-        "pending": "簽到中...",
-        "success": "已觸發後台站點全量簽到",
-        "failed": "觸發簽到失敗"
-      }
     },
     "data": {
       "title": "資料管理"
@@ -518,6 +489,21 @@
         "orange": "Orange",
         "rose": "Rose",
         "violet": "Violet"
+      }
+    },
+    "memory": {
+      "title": "記憶體限制",
+      "replaySize": {
+        "label": "HTTP 續接快取（MiB）",
+        "hint": "依估計大小限制 Responses 續接紀錄，優先淘汰最久未用的紀錄。0 關閉本機回放，跨渠道續接可能失敗。"
+      },
+      "replayTTL": {
+        "label": "續接保留上限（分鐘）",
+        "hint": "每筆 HTTP 續接紀錄最多保留 1 至 1440 分鐘，路由設定更短時以路由為準。"
+      },
+      "bodyBudget": {
+        "label": "並行請求內容預算（MiB）",
+        "hint": "限制同時轉發的原始請求內容總大小。單筆超限回傳 413，暫時占滿回傳 503。0 關閉限制。"
       }
     }
   },
@@ -721,40 +707,6 @@
       "goConnect": "去接入站點"
     }
   },
-  "model": {
-    "create": {
-      "title": "建立模型",
-      "name": "模型名稱",
-      "input": "輸入價格",
-      "output": "輸出價格",
-      "cacheRead": "快取讀取",
-      "cacheWrite": "快取寫入",
-      "submit": "建立",
-      "submitting": "建立中..."
-    },
-    "toast": {
-      "updated": "模型價格已更新",
-      "updateFailed": "更新失敗",
-      "deleted": "模型已刪除",
-      "deleteFailed": "刪除失敗"
-    },
-    "card": {
-      "inputCache": "輸入/快取",
-      "outputCache": "輸出/快取",
-      "edit": "編輯",
-      "delete": "刪除"
-    },
-    "overlay": {
-      "cancel": "取消",
-      "deleting": "刪除中...",
-      "confirmDelete": "確認刪除",
-      "input": "輸入",
-      "output": "輸出",
-      "cacheRead": "快取讀取",
-      "cacheWrite": "快取寫入",
-      "save": "儲存"
-    }
-  },
   "log": {
     "modelMismatch": "模型不一致",
     "modelMismatchHint": "上游請求：{requested}；上游回傳：{returned}；下游回傳：{downstream}",
@@ -811,7 +763,9 @@
       "timeout": "逾時",
       "copyReport": "複製排障報告",
       "reportCopied": "排障報告已複製",
-      "reportCopyFailed": "複製失敗"
+      "reportCopyFailed": "複製失敗",
+      "longContext": "長上下文計費",
+      "noPrice": "找不到模型價格"
     },
     "filters": {
       "keywordPlaceholder": "搜尋模型、API Key 或內容",
@@ -834,7 +788,10 @@
       "all": "全部",
       "error": "僅失敗",
       "success": "僅成功"
-    }
+    },
+    "live": "即時",
+    "refreshLatest": "重新載入最新紀錄",
+    "liveFiltered": "篩選期間暫停即時更新"
   },
   "channel": {
     "test": {
@@ -1062,13 +1019,6 @@
       "create_failed": "建立分組失敗。",
       "update_failed": "更新分組失敗。",
       "delete_failed": "刪除分組失敗。"
-    },
-    "model": {
-      "price_update_failed": "更新模型價格失敗。",
-      "price_delete_failed": "刪除模型價格失敗。",
-      "create_failed": "建立模型失敗。",
-      "update_failed": "更新模型失敗。",
-      "delete_failed": "刪除模型失敗。"
     },
     "relay": {
       "model_not_supported": "目前 API Key 不支援該模型。",

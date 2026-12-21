@@ -8,7 +8,7 @@ import (
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
-func enrichResponseItems(result *model.InternalLLMResponse, response *ResponsesResponse) {
+func enrichResponseItems(result *model.InternalLLMResponse, response *ResponsesResponse, keepNative bool) {
 	if len(result.Choices) == 0 || result.Choices[0].Message == nil {
 		return
 	}
@@ -18,12 +18,18 @@ func enrichResponseItems(result *model.InternalLLMResponse, response *ResponsesR
 	var annotated []model.MessageContentPart
 	var reasoningText, signatures strings.Builder
 	for position, item := range response.Output {
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			result.Error = &model.ResponseError{Detail: model.ErrorDetail{Message: err.Error()}}
-			return
+		var encoded []byte
+		if keepNative || item.Type == "custom_tool_call" {
+			var err error
+			encoded, err = json.Marshal(item)
+			if err != nil {
+				result.Error = &model.ResponseError{Detail: model.ErrorDetail{Message: err.Error()}}
+				return
+			}
 		}
-		result.ProviderExtensions.OpenAIResponses.Items = append(result.ProviderExtensions.OpenAIResponses.Items, model.ProtocolItem{Format: model.APIFormatOpenAIResponse, Position: position, Raw: encoded})
+		if keepNative {
+			result.ProviderExtensions.OpenAIResponses.Items = append(result.ProviderExtensions.OpenAIResponses.Items, model.ProtocolItem{Format: model.APIFormatOpenAIResponse, Position: position, Raw: encoded})
+		}
 		switch item.Type {
 		case "reasoning":
 			reasoning := ""

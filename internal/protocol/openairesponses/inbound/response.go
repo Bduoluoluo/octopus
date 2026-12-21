@@ -1041,10 +1041,16 @@ func convertToInternalRequest(req *ResponsesRequest) (*model.InternalLLMRequest,
 		Include:             append([]string(nil), req.Include...),
 	}
 
+	var rawInput json.RawMessage
 	if req.Input.Text == nil && len(req.Input.Items) > 0 {
 		chatReq.TransformOptions.ArrayInputs = lo.ToPtr(true)
-		if rawItems, marshalErr := json.Marshal(req.Input.Items); marshalErr == nil {
-			chatReq.SetOpenAIRawInputItems(rawItems)
+		rawInput = req.Fields["input"]
+		if len(rawInput) == 0 {
+			var err error
+			rawInput, err = json.Marshal(req.Input.Items)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	markOpenAIResponsesPassthroughIfNeeded(req, chatReq)
@@ -1075,7 +1081,7 @@ func convertToInternalRequest(req *ResponsesRequest) (*model.InternalLLMRequest,
 		StreamOptions:            req.StreamOptions,
 		ReasoningSummary:         reasoningSummary,
 		ReasoningGenerateSummary: reasoningGenerateSummary,
-		RawInputItems:            chatReq.OpenAIRawInputItems(),
+		RawInputItems:            rawInput,
 	})
 
 	// Convert tool choice

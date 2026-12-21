@@ -2,9 +2,13 @@ package op
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
+	"github.com/xuanli27/octopus/internal/db"
 	"github.com/xuanli27/octopus/internal/model"
+	"gorm.io/gorm"
 )
 
 type LogSiteActionTarget struct {
@@ -48,15 +52,28 @@ func RelayLogSiteActionTargets(ctx context.Context, ids []int64) (map[int64]LogS
 	}
 
 	logs := make([]model.RelayLog, 0, len(ids))
+	var missing []int64
 	for _, id := range ids {
 		if id <= 0 {
 			continue
 		}
-		item, err := RelayLogGet(ctx, id)
-		if err != nil || item == nil {
-			continue
+		if item, ok := relayLogFindPending(id); ok {
+			logs = append(logs, relayLogLightCopy(item))
+		} else if item, ok := relayLogFindRecent(id); ok {
+			logs = append(logs, relayLogLightCopy(item))
+		} else {
+			missing = append(missing, id)
 		}
-		logs = append(logs, *item)
+	}
+	if len(missing) > 0 {
+		// Actions need routing information only. Never fetch request or response content here.
+		var saved []model.RelayLog
+		if err := db.GetDB().WithContext(ctx).
+			Select("id", "channel_id", "actual_model_name", "request_model_name", "attempts", "error").
+			Where("id IN ?", missing).Find(&saved).Error; err != nil {
+			return nil, err
+		}
+		logs = append(logs, saved...)
 	}
 	if len(logs) == 0 {
 		return result, nil
@@ -98,27 +115,49 @@ func RelayLogSiteActionTargets(ctx context.Context, ids []int64) (map[int64]LogS
 
 func logActionBindingRows(ctx context.Context, channelIDs map[int]struct{}) (logActionBindingRowsByChannel, error) {
 	rowsByChannel := make(logActionBindingRowsByChannel, len(channelIDs))
-	for channelID := range channelIDs {
-		if channelID <= 0 {
-			continue
+	bindings, err := SiteChannelBindingMapByChannelIDs(slices.Collect(maps.Keys(channelIDs)), ctx)
+	if err != nil || len(bindings) == 0 {
+		return rowsByChannel, err
+	}
+	siteIDs, accountIDs := make([]int, 0, len(bindings)), make([]int, 0, len(bindings))
+	for _, binding := range bindings {
+		siteIDs = append(siteIDs, binding.SiteID)
+		accountIDs = append(accountIDs, binding.SiteAccountID)
+	}
+
+	// Do not load credentials, tokens, raw sync payloads or unrelated accounts
+	// when resolving the action for a failed channel.
+	var sites []model.Site
+	err = db.GetDB().WithContext(ctx).Select("id", "name").Where("id IN ?", siteIDs).
+		Preload("Accounts", func(q *gorm.DB) *gorm.DB {
+			return q.Select("id", "site_id", "name").Where("id IN ?", accountIDs)
+		}).
+		Preload("Accounts.UserGroups", func(q *gorm.DB) *gorm.DB {
+			return q.Select("site_account_id", "group_key", "name")
+		}).
+		Preload("Accounts.Models", func(q *gorm.DB) *gorm.DB {
+			return q.Select("site_account_id", "group_key", "model_name", "disabled")
+		}).Find(&sites).Error
+	if err != nil {
+		return nil, err
+	}
+
+	siteNames := make(map[int]string, len(sites))
+	accounts := make(map[int]*model.SiteAccount, len(accountIDs))
+	for _, site := range sites {
+		siteNames[site.ID] = site.Name
+		for i := range site.Accounts {
+			account := &site.Accounts[i]
+			accounts[account.ID] = account
 		}
+	}
+	for channelID, binding := range bindings {
 		channel, err := ChannelGet(channelID, ctx)
 		if err != nil || channel == nil {
 			continue
 		}
-		binding, ok, err := ChannelManagedBinding(channelID, ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !ok || binding == nil {
-			continue
-		}
-		site, err := SiteGet(binding.SiteID, ctx)
-		if err != nil || site == nil {
-			continue
-		}
-		account := findSiteAccount(*site, binding.SiteAccountID)
-		if account == nil {
+		account := accounts[binding.SiteAccountID]
+		if account == nil || account.SiteID != binding.SiteID {
 			continue
 		}
 		baseGroupKey, _ := model.ParseSiteChannelBindingKey(binding.GroupKey)
@@ -130,8 +169,8 @@ func logActionBindingRows(ctx context.Context, channelIDs map[int]struct{}) (log
 			rowsByChannel[channelID] = append(rowsByChannel[channelID], logActionBindingRow{
 				ChannelID:     channelID,
 				ChannelName:   channel.Name,
-				SiteID:        site.ID,
-				SiteName:      site.Name,
+				SiteID:        binding.SiteID,
+				SiteName:      siteNames[binding.SiteID],
 				AccountID:     account.ID,
 				AccountName:   account.Name,
 				GroupKey:      baseGroupKey,
@@ -177,15 +216,6 @@ func firstNonEmptyLogActionString(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func findSiteAccount(site model.Site, accountID int) *model.SiteAccount {
-	for i := range site.Accounts {
-		if site.Accounts[i].ID == accountID {
-			return &site.Accounts[i]
-		}
-	}
-	return nil
 }
 
 func siteAccountGroupName(account model.SiteAccount, groupKey string) string {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -23,7 +22,9 @@ import (
 
 func Handler(inboundType inbound.InboundType, c *gin.Context) {
 	// 解析请求
-	rawBody, internalRequest, inAdapter, err := parseRequest(inboundType, c)
+	var body relayBody
+	defer body.release()
+	rawBody, internalRequest, inAdapter, err := parseRequest(inboundType, c, &body)
 	if err != nil {
 		return
 	}
@@ -228,36 +229,18 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 			if result.Success {
 				outlierwindow.Report(channel.ID, true, result.StatusCode, time.Now())
 
-				// === HTTP Replay 状态保存 ===
-				// 成功后，如果是 OpenAI Responses HTTP 请求，保存 replay 状态供后续续接
-				// 注意：exact replay 请求成功后也需要保存新状态，否则只能续接一轮
-				// 优先使用 metrics.InternalResponse（streaming 安全），避免二次 GetInternalResponse 消耗聚合器
-				if inboundType == inbound.InboundTypeOpenAIResponse &&
-					req.internalRequest.RawAPIFormat == model.APIFormatOpenAIResponse {
+				if inboundType == inbound.InboundTypeOpenAIResponse && req.internalRequest.RawAPIFormat == model.APIFormatOpenAIResponse {
+					// The streaming aggregator may already have been consumed by metrics.
 					internalResponse := metrics.InternalResponse
 					if internalResponse == nil {
-						var err error
-						internalResponse, err = inAdapter.GetInternalResponse(c.Request.Context())
-						if err != nil {
-							log.Debugf("failed to get internal response for replay state save: %v", err)
-						}
+						internalResponse, _ = inAdapter.GetInternalResponse(c.Request.Context())
 					}
-					if internalResponse != nil {
-						// 加载时已复制，当前请求独占该状态。
-						newState := responsesReplayState
-						if newState == nil {
-							newState = &wsConversationState{}
-						}
-						newState.ChannelID = channel.ID
-						newState.ChannelKeyID = usedKey.ID
-						newState.ApplySuccessfulTurn(req.internalRequest, internalResponse)
-						if newState.LastResponseID != "" {
-							ttl := wsConversationStateTTL(group.SessionKeepTime)
-							storeResponsesReplayState(apiKeyID, group.ID, requestModel, newState, ttl)
-							log.Debugf("saved HTTP replay state (apikey=%d, group=%d, model=%s, response_id=%s, channel=%d, key=%d, ttl=%v, is_replay=%t)",
-								apiKeyID, group.ID, requestModel, newState.LastResponseID, channel.ID, usedKey.ID, ttl, req.internalRequest.IsOpenAIExactReplayRequest())
-						}
+					if responsesReplayState == nil {
+						responsesReplayState = &wsConversationState{}
 					}
+					responsesReplayState.ChannelID = channel.ID
+					responsesReplayState.ChannelKeyID = usedKey.ID
+					saveHTTPReplayTurn(apiKeyID, group.ID, requestModel, responsesReplayState, req.internalRequest, internalResponse, wsConversationStateTTL(group.SessionKeepTime))
 				}
 
 				metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
@@ -346,9 +329,7 @@ func (ra *relayAttempt) finishSuccessfulAttempt(span *balancer.AttemptSpan) atte
 
 // attempt 统一管理一次通道尝试的完整生命周期
 func (ra *relayAttempt) attempt() attemptResult {
-	ra.metrics.responseModelTrace = responseModelTrace{UpstreamRequestModel: strings.TrimSpace(ra.internalRequest.Model)}
-	ra.metrics.TransportInputTokens, ra.metrics.transportCount = nil, nil
-	ra.metrics.UpstreamFailed = false
+	ra.metrics.beginAttempt(ra.internalRequest.Model)
 	span := ra.iter.StartAttempt(ra.channel.ID, ra.usedKey.ID, ra.channel.Name)
 
 	// 转发请求
@@ -486,10 +467,9 @@ func upstreamFailoverReason(written, canceled bool, remaining int) string {
 
 // parseRequest 解析并验证入站请求
 // 返回值中的 rawBody 为客户端原始请求字节，供同格式直通路径重用。
-func parseRequest(inboundType inbound.InboundType, c *gin.Context) ([]byte, *model.InternalLLMRequest, model.Inbound, error) {
-	body, err := io.ReadAll(c.Request.Body)
+func parseRequest(inboundType inbound.InboundType, c *gin.Context, reader *relayBody) ([]byte, *model.InternalLLMRequest, model.Inbound, error) {
+	body, err := reader.readHTTP(c)
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return nil, nil, nil, err
 	}
 

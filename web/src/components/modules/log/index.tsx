@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLogs, useLogSiteActionTargets, type LogKeywordMode, type LogKeywordScope } from '@/api/endpoints/log';
-import { LogCard, type LogSiteActionTargets } from './Item';
+import { useLogs, type LogKeywordMode, type LogKeywordScope } from '@/api/endpoints/log';
+import { LogCard } from './Item';
+import { Switch } from '@/components/ui/switch';
 import { Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
@@ -42,12 +43,6 @@ function filtersActive(filters: LogFilters) {
     );
 }
 
-/**
- * 日志页面组件
- * - 初始加载 pageSize 条历史日志
- * - SSE 实时推送新日志（无过滤时）
- * - 过滤模式使用 cursor 分页，滚动加载更多
- */
 export function Log() {
     const t = useTranslations('log');
     const pageKey = 'log' as const;
@@ -71,6 +66,7 @@ export function Log() {
         status: logStatus,
     }), [logDateRange.end, logDateRange.start, logChannelIds, searchTerm, logKeywordMode, logKeywordScope, logStatus]);
     const debouncedFilters = useDebouncedValue(filters, 200);
+    const [live, setLive] = useState(false);
     const filterMode = filtersActive(debouncedFilters);
     const logFilters = useMemo(() => ({
         keyword: debouncedFilters.keyword.trim() || undefined,
@@ -81,24 +77,13 @@ export function Log() {
         end_time: debouncedFilters.endTime,
         status: debouncedFilters.status !== 'all' ? debouncedFilters.status : undefined,
     }), [debouncedFilters]);
-    const liveLogsQuery = useLogs({ pageSize: LOG_PAGE_SIZE, filters: logFilters, mode: filterMode ? 'paged' : 'stream' });
-    const logs = liveLogsQuery.logs;
-    const hasMore = liveLogsQuery.hasMore;
-    const isLoading = liveLogsQuery.isLoading;
-    const isLoadingMore = liveLogsQuery.isLoadingMore;
-    const loadMore = liveLogsQuery.loadMore;
-    const warning = liveLogsQuery.warning;
-
-    const logIDs = useMemo(() => logs.map((log) => log.id), [logs]);
-    const siteActionTargetsQuery = useLogSiteActionTargets(logIDs, logs.length > 0);
-    const siteActionTargets = useMemo(() => {
-        const next = new Map<number, LogSiteActionTargets>();
-        const data = siteActionTargetsQuery.data ?? {};
-        for (const [id, targets] of Object.entries(data)) {
-            next.set(Number(id), targets);
-        }
-        return next;
-    }, [siteActionTargetsQuery.data]);
+    const logsQuery = useLogs({ pageSize: LOG_PAGE_SIZE, filters: logFilters, mode: live && !filterMode ? 'stream' : 'paged' });
+    const logs = logsQuery.logs;
+    const hasMore = logsQuery.hasMore;
+    const isLoading = logsQuery.isLoading;
+    const isLoadingMore = logsQuery.isLoadingMore;
+    const loadMore = logsQuery.loadMore;
+    const warning = logsQuery.warning;
 
     const canLoadMore = hasMore && !isLoading && !isLoadingMore && logs.length > 0;
     const handleReachEnd = useCallback(() => {
@@ -113,7 +98,7 @@ export function Log() {
         setRefreshing(true);
         const startedAt = Date.now();
         try {
-            await liveLogsQuery.refetch();
+            await logsQuery.refetch();
         } finally {
             const elapsed = Date.now() - startedAt;
             const remaining = Math.max(0, 500 - elapsed);
@@ -121,7 +106,7 @@ export function Log() {
                 if (refreshIdRef.current === myId) setRefreshing(false);
             }, remaining);
         }
-    }, [liveLogsQuery, setRefreshing]);
+    }, [logsQuery, setRefreshing]);
 
     useEffect(() => {
         if (refreshRequestId === lastHandledRefreshRequestIdRef.current) return;
@@ -171,6 +156,25 @@ export function Log() {
                         {item.label}
                     </button>
                 ))}
+                <div className="ml-auto flex items-center gap-2 text-xs">
+                    {logsQuery.hasUpdates && (
+                        <button type="button" className="text-primary hover:underline" onClick={handleRefresh}>
+                            {t('refreshLatest')}
+                        </button>
+                    )}
+                    <label className="flex items-center gap-1.5 text-muted-foreground" title={filterMode ? t('liveFiltered') : undefined}>
+                        {live && !filterMode && (
+                            <span className={cn('size-1.5 rounded-full', logsQuery.isConnected ? 'bg-emerald-500' : 'bg-amber-500')} />
+                        )}
+                        {t('live')}
+                        <Switch
+                            checked={live && !filterMode}
+                            disabled={filterMode}
+                            onCheckedChange={setLive}
+                            aria-label={t('live')}
+                        />
+                    </label>
+                </div>
             </div>
             {warning ? (
                 <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
@@ -185,7 +189,7 @@ export function Log() {
                     estimateItemHeight={80}
                     overscan={8}
                     getItemKey={(log) => `log-${log.id}`}
-                    renderItem={(log) => <LogCard log={log} siteTargets={siteActionTargets.get(log.id) ?? null} />}
+                    renderItem={(log) => <LogCard log={log} />}
                     footer={footer}
                     onReachEnd={handleReachEnd}
                     reachEndEnabled={canLoadMore}

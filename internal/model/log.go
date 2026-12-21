@@ -54,6 +54,9 @@ const (
 )
 
 type RelayLog struct {
+	BillingModel          string              `json:"billing_model,omitempty"`
+	BillingTier           string              `json:"billing_tier,omitempty"`
+	LongContext           bool                `json:"long_context,omitempty"`
 	ID                    int64               `json:"id" gorm:"primaryKey;autoIncrement:false"` // Snowflake ID
 	Time                  int64               `json:"time"`                                     // 时间戳（秒）
 	RequestModelName      string              `json:"request_model_name"`                       // 请求模型名称

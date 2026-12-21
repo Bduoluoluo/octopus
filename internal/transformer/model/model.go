@@ -1610,18 +1610,24 @@ func (u *Usage) BillableCacheReadInput() int64 {
 		return u.CacheReadInputTokens
 	}
 	if u.PromptTokensDetails != nil {
-		return u.PromptTokensDetails.CachedTokens
+		return min(max(u.PromptTokensDetails.CachedTokens, 0), max(u.PromptTokens, 0))
 	}
 	return 0
 }
 
-// BillableCacheWriteInput returns cache creation tokens (only populated on the
-// Anthropic path).
+// Native Anthropic writes are additional input; OpenAI-compatible
+// cache writes are already counted in the total prompt.
 func (u *Usage) BillableCacheWriteInput() int64 {
 	if u == nil {
 		return 0
 	}
-	return u.CacheCreationInputTokens
+	if u.HasAnthropicCacheSemantic() {
+		return max(u.CacheCreationInputTokens, 0)
+	}
+	if u.PromptTokensDetails != nil {
+		return min(max(u.PromptTokensDetails.WriteCachedTokens, 0), max(u.PromptTokens-u.BillableCacheReadInput(), 0))
+	}
+	return 0
 }
 
 // BillableNonCachedInput returns the non-cached portion of the prompt used for
@@ -1639,7 +1645,7 @@ func (u *Usage) BillableNonCachedInput() int64 {
 		return u.PromptTokens
 	}
 	cached := u.BillableCacheReadInput()
-	n := u.PromptTokens - cached
+	n := u.PromptTokens - cached - u.BillableCacheWriteInput()
 	if n < 0 {
 		return 0
 	}
@@ -1671,10 +1677,16 @@ type CompletionTokensDetails struct {
 }
 
 // PromptTokensDetails Breakdown of tokens used in the prompt.
+type CacheWriteDetails struct {
+	Short *int64 `json:"ttl_30m_tokens"`
+	Long  *int64 `json:"ttl_12h_tokens"`
+}
+
 type PromptTokensDetails struct {
-	WriteCachedTokens int64 `json:"write_cached_tokens,omitempty"`
-	AudioTokens       int64 `json:"audio_tokens"`
-	CachedTokens      int64 `json:"cached_tokens"`
+	CacheWriteDetails *CacheWriteDetails `json:"cache_write_tokens_details,omitempty"`
+	WriteCachedTokens int64              `json:"write_cached_tokens,omitempty"`
+	AudioTokens       int64              `json:"audio_tokens"`
+	CachedTokens      int64              `json:"cached_tokens"`
 	// TextTokens / ImageTokens / VideoTokens / DocumentTokens are populated
 	// when upstream providers (Gemini today) report per-modality input breakdowns.
 	TextTokens     int64 `json:"text_tokens,omitempty"`

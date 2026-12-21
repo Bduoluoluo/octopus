@@ -14,7 +14,7 @@ import (
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
-type ChatOutbound struct{ decoder openaichat.StreamDecoder }
+type ChatOutbound struct{ Decoder openaichat.StreamDecoder }
 
 // ChatCompletionsTool is the explicit OpenAI chat/completions wire tool payload.
 // Keeping this separate from the shared model prevents provider-specific fields
@@ -287,11 +287,11 @@ func (o *ChatOutbound) TransformStreamEvent(ctx context.Context, eventData []byt
 }
 
 func (o *ChatOutbound) TransformStreamFrame(ctx context.Context, frame model.StreamFrame) ([]model.StreamEvent, error) {
-	return o.decoder.Push(ctx, frame)
+	return o.Decoder.Push(ctx, frame)
 }
 
 func (o *ChatOutbound) EndStream(ctx context.Context) ([]model.StreamEvent, error) {
-	return o.decoder.End(ctx)
+	return o.Decoder.End(ctx)
 }
 
-func (o *ChatOutbound) CloseStream() error { return o.decoder.Close() }
+func (o *ChatOutbound) CloseStream() error { return o.Decoder.Close() }

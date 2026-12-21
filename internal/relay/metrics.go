@@ -3,10 +3,9 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"runtime"
 	"strings"
-	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xuanli27/octopus/internal/conf"
 	"github.com/xuanli27/octopus/internal/model"
@@ -14,7 +13,6 @@ import (
 	"github.com/xuanli27/octopus/internal/price"
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/utils/log"
-	"github.com/xuanli27/octopus/internal/utils/safe"
 	"github.com/xuanli27/octopus/internal/utils/tokenizer"
 )
 
@@ -45,6 +43,8 @@ type RelayMetrics struct {
 
 	TransportInputTokens *int
 	transportCount       func() int
+	requestedTier        string
+	charge               price.Charge
 	BillInputTokens      *int
 	CacheReadTokens      *int
 	CacheWriteTokens     *int
@@ -58,6 +58,18 @@ func NewRelayMetrics(apiKeyID int, requestModel string, rawBody []byte, req *tra
 		RawRequest:      rawBody,
 		InternalRequest: req,
 	}
+}
+
+func (m *RelayMetrics) beginAttempt(modelName string) {
+	m.responseModelTrace = responseModelTrace{UpstreamRequestModel: strings.TrimSpace(modelName)}
+	m.TransportInputTokens, m.transportCount = nil, nil
+	m.requestedTier = ""
+	m.charge = price.Charge{}
+	m.InternalResponse = nil
+	m.ActualModel = ""
+	m.Stats = model.StatsMetrics{}
+	m.BillInputTokens, m.CacheReadTokens, m.CacheWriteTokens = nil, nil, nil
+	m.UpstreamFailed = false
 }
 
 func (m *RelayMetrics) SetClientIP(ip string) {
@@ -83,40 +95,26 @@ func (m *RelayMetrics) recordTransportModel(payload []byte, modelName string) {
 	m.UpstreamRequestModel = strings.TrimSpace(modelName)
 	var request struct {
 		Model string `json:"model"`
+		Tier  string `json:"service_tier"`
+		Speed string `json:"speed"`
 	}
-	if json.Unmarshal(payload, &request) == nil && strings.TrimSpace(request.Model) != "" {
-		m.UpstreamRequestModel = strings.TrimSpace(request.Model)
+	_ = json.Unmarshal(payload, &request)
+	if model := strings.TrimSpace(request.Model); model != "" {
+		m.UpstreamRequestModel = model
+	}
+	m.requestedTier = request.Tier
+	if request.Speed != "" {
+		m.requestedTier = request.Speed
 	}
 }
 
-// Overlap large counts with upstream I/O. A saturated relay defers the work
-// until accounting, instead of queuing more goroutines or dropping an estimate.
-var tokenCountSlots = make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
-
+// Only count the final transmitted payload when the provider omits input
+// usage. A reported count is never passed off as our own token estimate.
 func (m *RelayMetrics) startTransportCount(payload []byte, modelName string) {
-	if len(payload) < 4096 {
-		m.SetTransportRequestPayload(payload, modelName)
-		return
-	}
 	m.recordTransportModel(payload, modelName)
-	count := sync.OnceValue(func() int {
-		return tokenizer.CountTokens(string(payload), modelName)
-	})
-	m.transportCount = count
-	select {
-	case tokenCountSlots <- struct{}{}:
-		safe.Go("transport-token-count", func() {
-			defer func() { <-tokenCountSlots }()
-			count()
-		})
-	default:
-	}
-}
-
-func (m *RelayMetrics) finishTransportCount() {
-	if m.transportCount != nil {
-		m.TransportInputTokens = intPtr(m.transportCount())
-		m.transportCount = nil
+	if len(payload) > 0 {
+		upstreamModel := m.UpstreamRequestModel
+		m.transportCount = func() int { return tokenizer.CountTokens(string(payload), upstreamModel) }
 	}
 }
 
@@ -142,46 +140,42 @@ func (m *RelayMetrics) SetWSRecovery(recovery model.RelayLogWSRecovery) {
 }
 
 func (m *RelayMetrics) SetInternalResponse(resp *transformerModel.InternalLLMResponse, actualModel string) {
-	m.finishTransportCount()
 	m.InternalResponse = resp
 	m.ActualModel = actualModel
-
+	count := m.transportCount
+	m.transportCount = nil
 	if resp == nil || m.UpstreamFailed || resp.Error != nil {
 		return
 	}
 
-	inputReported := false
-	if usage := resp.Usage; usage != nil {
-		nonCachedInput := usage.BillableNonCachedInput()
-		cacheReadTokens := usage.BillableCacheReadInput()
-		cacheWriteTokens := usage.BillableCacheWriteInput()
-
-		m.BillInputTokens = intPtr(int(nonCachedInput))
-		m.CacheReadTokens = intPtr(int(cacheReadTokens))
-		m.CacheWriteTokens = intPtr(int(cacheWriteTokens))
-		m.Stats.InputToken = usage.PromptTokens
-		m.Stats.OutputToken = usage.CompletionTokens
-		inputReported = usage.EffectiveInputTokens() > 0
-
-		if modelPrice := resolveModelPrice(actualModel); modelPrice != nil {
-			m.Stats.InputCost = (float64(cacheReadTokens)*modelPrice.CacheRead +
-				float64(cacheWriteTokens)*modelPrice.CacheWrite +
-				float64(nonCachedInput)*modelPrice.Input) * 1e-6
-			m.Stats.OutputCost = float64(usage.CompletionTokens) * modelPrice.Output * 1e-6
+	// Keep estimated input separate from the provider response and its logs.
+	var usage transformerModel.Usage
+	if resp.Usage != nil {
+		usage = *resp.Usage
+	}
+	if usage.EffectiveInputTokens() <= 0 {
+		if count != nil {
+			m.TransportInputTokens = intPtr(count())
+		}
+		if m.TransportInputTokens != nil && *m.TransportInputTokens > 0 {
+			usage.PromptTokens = int64(*m.TransportInputTokens)
 		}
 	}
-
-	// 降级：上游未上报 input（usage 缺失，或 usage 中输入侧全为 0）时，用请求侧
-	// 估算的 TransportInputTokens 兜底，使 input token/费用不为 0；output 无法从
-	// 请求侧估算，保持 0。tiktoken 统一用 o200k_base，对 Claude/Gemini 为近似值。
-	if !inputReported && m.TransportInputTokens != nil && *m.TransportInputTokens > 0 {
-		estimated := int64(*m.TransportInputTokens)
-		m.Stats.InputToken = estimated
-		m.BillInputTokens = intPtr(int(estimated))
-		if modelPrice := resolveModelPrice(actualModel); modelPrice != nil {
-			m.Stats.InputCost = float64(estimated) * modelPrice.Input * 1e-6
-		}
+	m.BillInputTokens = intPtr(int(usage.BillableNonCachedInput()))
+	m.CacheReadTokens = intPtr(int(usage.BillableCacheReadInput()))
+	m.CacheWriteTokens = intPtr(int(usage.BillableCacheWriteInput()))
+	m.Stats.InputToken = usage.PromptTokens
+	m.Stats.OutputToken = usage.CompletionTokens
+	tier := m.requestedTier
+	if tier == "" && m.UpstreamRequestModel == "" && m.InternalRequest != nil && m.InternalRequest.ServiceTier != nil {
+		tier = *m.InternalRequest.ServiceTier
 	}
+	m.charge = price.Calculate(actualModel, tier, resp.ServiceTier, m.StartTime, &usage)
+	if m.charge.Model == "" && m.UpstreamRequestModel != "" && m.UpstreamRequestModel != actualModel {
+		m.charge = price.Calculate(m.UpstreamRequestModel, tier, resp.ServiceTier, m.StartTime, &usage)
+	}
+	m.Stats.InputCost = m.charge.Input
+	m.Stats.OutputCost = m.charge.Output
 }
 
 func (m *RelayMetrics) Save(ctx context.Context, success bool, err error, attempts []model.ChannelAttempt) {
@@ -189,7 +183,7 @@ func (m *RelayMetrics) Save(ctx context.Context, success bool, err error, attemp
 }
 
 func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, err error, attempts []model.ChannelAttempt, updateChannelStats bool) {
-	m.finishTransportCount()
+	m.transportCount = nil
 	if m.UpstreamFailed {
 		success = false
 		m.Stats.InputToken, m.Stats.OutputToken = 0, 0
@@ -302,6 +296,9 @@ func (m *RelayMetrics) saveLog(ctx context.Context, success bool, err error, dur
 	}
 
 	relayLog := model.RelayLog{
+		BillingTier:           m.charge.Tier,
+		BillingModel:          m.charge.Model,
+		LongContext:           m.charge.LongContext,
 		Time:                  m.StartTime.Unix(),
 		RequestModelName:      m.RequestModel,
 		ClientIP:              m.ClientIP,
@@ -339,32 +336,61 @@ func (m *RelayMetrics) saveLog(ctx context.Context, success bool, err error, dur
 	relayLog.WSExecMode = m.WSExecMode
 	relayLog.WSRecovery = m.WSRecovery
 
-	// 请求内容：优先原始请求体，保留 provider 专有字段（如 Anthropic cache_control）
-	if len(m.RawRequest) > 0 {
-		relayLog.RequestContent = string(m.RawRequest)
-	} else if m.InternalRequest != nil {
-		if reqJSON, jsonErr := json.Marshal(m.InternalRequest); jsonErr == nil {
-			relayLog.RequestContent = string(reqJSON)
+	mode, _ := op.SettingGetString(model.SettingKeyRelayLogContent)
+	if mode == "full" || (mode == "errors" && !success) {
+		// 请求内容：优先原始请求体，保留 provider 专有字段（如 Anthropic cache_control）
+		if len(m.RawRequest) > 0 {
+			relayLog.RequestContent = string(m.RawRequest)
+		} else if m.InternalRequest != nil {
+			if reqJSON, jsonErr := json.Marshal(m.InternalRequest); jsonErr == nil {
+				relayLog.RequestContent = string(reqJSON)
+			}
+		}
+
+		// 响应内容
+		if m.InternalResponse != nil {
+			respForLog := m.filterResponseForLog(m.InternalResponse)
+			if respJSON, jsonErr := json.Marshal(respForLog); jsonErr == nil {
+				relayLog.ResponseContent = string(respJSON)
+			}
 		}
 	}
-
-	// 响应内容
-	if m.InternalResponse != nil {
-		respForLog := m.filterResponseForLog(m.InternalResponse)
-		if respJSON, jsonErr := json.Marshal(respForLog); jsonErr == nil {
-			relayLog.ResponseContent = string(respJSON)
-		}
-	}
-
-	// 错误信息
 	if err != nil {
 		relayLog.Error = err.Error()
+	}
+	// Upstream errors sometimes echo the entire prompt. Bound both copies
+	// and detach truncated strings from the underlying response buffer.
+	if mode != "full" {
+		relayLog.Error = logErrorExcerpt(relayLog.Error)
+		cloned := false
+		for i, attempt := range attempts {
+			if len(attempt.Msg) > logErrorLimit {
+				if !cloned {
+					cloned = true
+					relayLog.Attempts = append([]model.ChannelAttempt(nil), attempts...)
+				}
+				relayLog.Attempts[i].Msg = logErrorExcerpt(attempt.Msg)
+			}
+		}
 	}
 	relayLog.Success = success
 
 	if logErr := op.RelayLogAdd(ctx, relayLog); logErr != nil {
 		log.Warnf("failed to save relay log: %v", logErr)
 	}
+}
+
+const logErrorLimit = 4096
+
+func logErrorExcerpt(message string) string {
+	if len(message) <= logErrorLimit {
+		return message
+	}
+	end := logErrorLimit - len("…")
+	for end > 0 && !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end] + "…"
 }
 
 func updateFinalChannelUsageStats(channelID int, metrics model.StatsMetrics) {
@@ -385,11 +411,6 @@ func updateFinalChannelUsageStats(channelID int, metrics model.StatsMetrics) {
 
 func intPtr(value int) *int {
 	return &value
-}
-
-// resolveModelPrice returns the global price configured for the actual model.
-func resolveModelPrice(actualModel string) *model.LLMPrice {
-	return price.GetLLMPrice(actualModel)
 }
 
 func wsModePtr(value model.RelayLogWSMode) *model.RelayLogWSMode {

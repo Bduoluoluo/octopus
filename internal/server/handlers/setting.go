@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
+	"github.com/xuanli27/octopus/internal/relay"
 	"github.com/xuanli27/octopus/internal/server/middleware"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	"github.com/xuanli27/octopus/internal/server/router"
@@ -69,19 +70,14 @@ func setSetting(c *gin.Context) {
 		return
 	}
 	switch setting.Key {
+	case model.SettingKeyResponsesReplayMaxMB, model.SettingKeyResponsesReplayTTLMinutes:
+		relay.PruneResponsesReplayStates(time.Now())
 	case model.SettingKeyRelayLogMaxDBSizeMB, model.SettingKeyRelayLogKeepPeriod, model.SettingKeyRelayLogKeepEnabled:
 		safe.Go("relay-log-maintenance-settings", func() {
 			if err := op.RelayLogMaintainStorage(context.Background()); err != nil {
 				log.Warnf("relay log maintenance after settings change failed: %v", err)
 			}
 		})
-	case model.SettingKeyModelInfoUpdateInterval:
-		hours, err := strconv.Atoi(setting.Value)
-		if err != nil {
-			resp.Error(c, http.StatusBadRequest, err.Error())
-			return
-		}
-		task.Update(string(setting.Key), time.Duration(hours)*time.Hour)
 	case model.SettingKeySyncLLMInterval:
 		hours, err := strconv.Atoi(setting.Value)
 		if err != nil {

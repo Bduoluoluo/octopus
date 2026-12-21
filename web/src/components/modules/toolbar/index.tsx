@@ -32,7 +32,7 @@ import { useNavStore, type NavItem } from '@/components/modules/navbar';
 import { CreateDialogContent as ChannelCreateContent } from '@/components/modules/channel/Create';
 import { CreateDialogContent as GroupCreateContent } from '@/components/modules/group/Create';
 import { GroupAutoGroupDialogContent } from '@/components/modules/group/AutoGroupDialog';
-import { CreateDialogContent as ModelCreateContent } from '@/components/modules/model/Create';
+
 import { useSiteUIStore } from '@/components/modules/site/ui-store';
 import { useLogUIStore } from '@/components/modules/log/ui-store';
 import { LogFilterPopover } from '@/components/modules/log/FilterPopover';
@@ -83,8 +83,6 @@ function CreateDialogContent({ activeItem }: { activeItem: ToolbarPage }) {
             return <ChannelCreateContent />;
         case 'group':
             return <GroupCreateContent />;
-        case 'model':
-            return <ModelCreateContent />;
         case 'log':
             return null;
     }
@@ -107,7 +105,6 @@ export function Toolbar() {
     const setSortOrder = useToolbarViewOptionsStore((s) => s.setSortOrder);
 
     // Site actions
-    const requestOpenCreateSite = useSiteUIStore((s) => s.requestOpenCreateDialog);
     const requestOpenImportDialog = useSiteUIStore((s) => s.requestOpenImportDialog);
     const requestOpenArchivedDialog = useSiteUIStore((s) => s.requestOpenArchivedDialog);
     const requestSyncAll = useSiteUIStore((s) => s.requestSyncAll);
@@ -133,7 +130,7 @@ export function Toolbar() {
     const searchExpanded = expandedSearchItem === toolbarItem;
 
     const isLogToolbar = toolbarItem === 'log';
-    const showLayoutOptions = toolbarItem === 'channel' || toolbarItem === 'model';
+    const showLayoutOptions = toolbarItem === 'channel';
     const showSiteSortOptions = false;
     const showCombinedSortOptions = toolbarItem === 'channel' || toolbarItem === 'group';
     const showSortOptions = !isLogToolbar;
@@ -191,17 +188,6 @@ export function Toolbar() {
             );
         }
 
-        // 模型页面按钮
-        if (toolbarItem === 'model') {
-            result.push({
-                id: 'create-model',
-                icon: <Plus className="size-4" />,
-                label: '新增模型',
-                onClick: () => setCreateDialogOpen(true),
-                priority: 'desktop',
-            });
-        }
-
         // 日志页面按钮
         if (toolbarItem === 'log') {
             result.push({
@@ -210,7 +196,7 @@ export function Toolbar() {
                 label: '刷新',
                 onClick: requestLogRefresh,
                 disabled: isLogRefreshing,
-                priority: 'desktop',
+                priority: 'always',
             });
         }
 
@@ -513,7 +499,7 @@ export function Toolbar() {
             {/* 对话框通过 portal 渲染，统一包在隐藏容器中（display:none 不参与 flex 布局），
                 避免其触发器外层 div 作为 flex 子项在工具栏右侧产生逐页不同的间隔 */}
             <div className="hidden">
-                {/* 创建对话框 (channel/group/model) */}
+                {/* 创建对话框 (channel/group) */}
                 {toolbarItem !== 'site' && toolbarItem !== 'log' && (
                     <MorphingDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
                         <MorphingDialogTrigger>

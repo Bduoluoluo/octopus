@@ -143,6 +143,7 @@ function DateTimePicker({ value, placeholder, defaultTime, disabledRange, onChan
 }
 
 export function LogFilterPopover() {
+    const [open, setOpen] = useState(false);
     const t = useTranslations('toolbar');
     const logDateRange = useToolbarViewOptionsStore((s) => s.logDateRange);
     const logChannelIds = useToolbarViewOptionsStore((s) => s.logChannelIds);
@@ -152,9 +153,9 @@ export function LogFilterPopover() {
     const setLogChannelIds = useToolbarViewOptionsStore((s) => s.setLogChannelIds);
     const setLogKeywordMode = useToolbarViewOptionsStore((s) => s.setLogKeywordMode);
     const setLogKeywordScope = useToolbarViewOptionsStore((s) => s.setLogKeywordScope);
-    const { value: logKeepPeriodValue } = useSettingValue(SettingKey.RelayLogKeepPeriod, '0');
-    const { data: channels } = useChannelList();
-    const { data: sites } = useSiteChannelList({ includeHistory: false });
+    const { value: logKeepPeriodValue } = useSettingValue(SettingKey.RelayLogKeepPeriod, '0', open);
+    const { data: channels } = useChannelList(open);
+    const { data: sites } = useSiteChannelList({ includeHistory: false, enabled: open });
 
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState<Set<string>>(new Set(['__manual__']));
@@ -290,7 +291,7 @@ export function LogFilterPopover() {
         (keywordModeActive || keywordScopeActive ? 1 : 0);
 
     return (
-        <Popover>
+        <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                 <button
                     type="button"

@@ -109,7 +109,13 @@ func (override *cacheRatioOverride) rewriteUsage(usage map[string]json.RawMessag
 	if details == nil {
 		details = make(map[string]json.RawMessage)
 	}
-	setCacheUsageToken(details, "cached_tokens", override.cachedTokens(total))
+	// Cache reads and writes are disjoint subsets of the OpenAI prompt.
+	// Keep an override from consuming the write budget and losing its TTL.
+	writes, _ := cacheUsageToken(details, "cache_write_tokens")
+	legacy, _ := cacheUsageToken(details, "write_cached_tokens")
+	created, _ := cacheUsageToken(details, "cache_creation_tokens")
+	available := max(total-max(writes, legacy, created), 0)
+	setCacheUsageToken(details, "cached_tokens", min(available, override.cachedTokens(total)))
 	usage[detailsKey], _ = json.Marshal(details)
 	return true
 }

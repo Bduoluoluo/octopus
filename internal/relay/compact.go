@@ -32,18 +32,21 @@ type responsesCompactRequest struct {
 }
 
 type responsesCompactResponse struct {
-	ID        string                         `json:"id"`
-	Object    string                         `json:"object"`
-	CreatedAt int64                          `json:"created_at"`
-	Output    []json.RawMessage              `json:"output"`
-	Usage     *openaiOutbound.ResponsesUsage `json:"usage,omitempty"`
+	Model       string                         `json:"model"`
+	ServiceTier string                         `json:"service_tier"`
+	ID          string                         `json:"id"`
+	Object      string                         `json:"object"`
+	CreatedAt   int64                          `json:"created_at"`
+	Output      []json.RawMessage              `json:"output"`
+	Usage       *openaiOutbound.ResponsesUsage `json:"usage,omitempty"`
 }
 
 // HandleResponsesCompact proxies OpenAI-compatible /responses/compact requests upstream.
 func HandleResponsesCompact(c *gin.Context) {
-	body, err := io.ReadAll(c.Request.Body)
+	var reservation relayBody
+	defer reservation.release()
+	body, err := reservation.readHTTP(c)
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -182,13 +185,25 @@ func supportsResponsesCompact(channelType outbound.OutboundType) bool {
 }
 
 func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balancer.Iterator, channel *dbmodel.Channel, usedKey dbmodel.ChannelKey, requestBody []byte) (int, time.Duration, error) {
-	metrics.responseModelTrace = responseModelTrace{}
-	metrics.TransportInputTokens, metrics.transportCount = nil, nil
+	upstreamModel := strings.TrimSpace(iter.Item().ModelName)
+	if upstreamModel == "" {
+		upstreamModel = metrics.RequestModel
+	}
+	metrics.beginAttempt(upstreamModel)
 	span := iter.StartAttempt(channel.ID, usedKey.ID, channel.Name)
-	request, err := buildResponsesCompactRequest(c.Request.Context(), channel, usedKey.ChannelKey, requestBody)
+	bodyForChannel, err := shared.RewriteRequestModel(requestBody, upstreamModel)
+	if err != nil {
+		span.End(dbmodel.AttemptFailed, 0, err.Error())
+		return 0, 0, fmt.Errorf("failed to set compact request model: %w", err)
+	}
+	request, err := buildResponsesCompactRequest(c.Request.Context(), channel, usedKey.ChannelKey, bodyForChannel)
 	if err != nil {
 		span.End(dbmodel.AttemptFailed, 0, err.Error())
 		return 0, 0, fmt.Errorf("failed to create compact request: %w", err)
+	}
+	if err := helper.ApplyParamOverride(request, channel.ParamOverride); err != nil {
+		span.End(dbmodel.AttemptFailed, 0, err.Error())
+		return 0, 0, fmt.Errorf("failed to apply compact request overrides: %w", err)
 	}
 	if channel.PromptSuffix != nil {
 		if err := helper.ApplyPromptSuffix(request, channel.Type, *channel.PromptSuffix); err != nil {
@@ -201,7 +216,7 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		span.End(dbmodel.AttemptFailed, 0, readErr.Error())
 		return 0, 0, fmt.Errorf("failed to read compact request body: %w", readErr)
 	}
-	metrics.startTransportCount(transportBody, metrics.RequestModel)
+	metrics.startTransportCount(transportBody, upstreamModel)
 	copyProxyHeaders(c.Request.Header, channel, request.Header)
 
 	response, err := sendCompactRequest(channel, request)
@@ -249,7 +264,11 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 	}
 	c.Writer.Header().Del("Content-Length")
 	c.Data(response.StatusCode, contentType, mapResponseModelJSON(body, metrics.RequestModel, metrics.observe))
-	metrics.SetInternalResponse(compactResponseToInternalResponse(&compactResp), metrics.RequestModel)
+	actual := compactResp.Model
+	if actual == "" {
+		actual = metrics.UpstreamRequestModel
+	}
+	metrics.SetInternalResponse(compactResponseToInternalResponse(&compactResp), actual)
 
 	span.End(dbmodel.AttemptSuccess, response.StatusCode, "")
 	return response.StatusCode, 0, nil
@@ -318,31 +337,15 @@ func compactResponseToInternalResponse(resp *responsesCompactResponse) *transfor
 		return nil
 	}
 	return &transformerModel.InternalLLMResponse{
-		ID:      resp.ID,
-		Object:  resp.Object,
-		Created: resp.CreatedAt,
-		Usage:   convertCompactUsage(resp.Usage),
+		ID:          resp.ID,
+		Object:      resp.Object,
+		Created:     resp.CreatedAt,
+		Usage:       convertCompactUsage(resp.Usage),
+		ServiceTier: resp.ServiceTier,
+		Model:       resp.Model,
 	}
 }
 
 func convertCompactUsage(usage *openaiOutbound.ResponsesUsage) *transformerModel.Usage {
-	if usage == nil {
-		return nil
-	}
-	result := &transformerModel.Usage{
-		PromptTokens:     usage.InputTokens,
-		CompletionTokens: usage.OutputTokens,
-		TotalTokens:      usage.TotalTokens,
-	}
-	if usage.InputTokenDetails.CachedTokens > 0 {
-		result.PromptTokensDetails = &transformerModel.PromptTokensDetails{
-			CachedTokens: usage.InputTokenDetails.CachedTokens,
-		}
-	}
-	if usage.OutputTokenDetails.ReasoningTokens > 0 {
-		result.CompletionTokensDetails = &transformerModel.CompletionTokensDetails{
-			ReasoningTokens: usage.OutputTokenDetails.ReasoningTokens,
-		}
-	}
-	return result
+	return usage.ToLLMUsage()
 }

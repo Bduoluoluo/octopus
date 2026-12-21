@@ -21,7 +21,7 @@ func relayLogStorageLimit() (int64, error) {
 	return int64(limitMB) * 1024 * 1024, nil
 }
 
-func relayLogEnforceStorageLimit(ctx context.Context, reserveBytes int64) error {
+func relayLogEnforceStorageLimit(ctx context.Context, reserveBytes int64, maintenance bool) error {
 	if db.GetDB().Dialector.Name() != "sqlite" {
 		return nil
 	}
@@ -34,12 +34,15 @@ func relayLogEnforceStorageLimit(ctx context.Context, reserveBytes int64) error 
 		return err
 	}
 	if storage.UsedBytes()+reserveBytes <= limitBytes {
-		if storage.PageCount*storage.PageSize > limitBytes {
+		// Let SQLite reuse free pages between writes. A checkpoint on an
+		// unchanged database would stall unrelated work on its one connection.
+		aboveLimit := storage.PageCount*storage.PageSize > limitBytes
+		if aboveLimit || (maintenance && storage.AutoVacuum == 2 && storage.FreePages > 0) {
 			if err := db.ReclaimSQLiteStorage(ctx, limitBytes); err != nil {
 				return err
 			}
 		}
-		return db.SetSQLiteStorageLimit(ctx, limitBytes)
+		return storage.SetLimit(ctx, limitBytes)
 	}
 	deletedRows := int64(0)
 	defer func() {
@@ -72,7 +75,7 @@ func relayLogEnforceStorageLimit(ctx context.Context, reserveBytes int64) error 
 	if err := db.ReclaimSQLiteStorage(ctx, limitBytes); err != nil {
 		return err
 	}
-	if err := db.SetSQLiteStorageLimit(ctx, limitBytes); err != nil {
+	if err := storage.SetLimit(ctx, limitBytes); err != nil {
 		return err
 	}
 	if storage.UsedBytes()+reserveBytes > limitBytes {

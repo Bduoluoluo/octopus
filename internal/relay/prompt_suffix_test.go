@@ -40,6 +40,9 @@ func TestPromptSuffixIsolatedAcrossRetryRounds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := setupRelayTestDB(t)
+			if err := op.SettingSetString(model.SettingKeyRelayLogContent, "full"); err != nil {
+				t.Fatal(err)
+			}
 			captured := make(chan []byte, 3)
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

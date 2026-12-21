@@ -1,17 +1,9 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-/** All navigable page ids (including advanced). */
-export type NavItem = 'home' | 'site' | 'channel' | 'group' | 'model' | 'log' | 'setting'
+export type NavItem = 'home' | 'site' | 'channel' | 'group' | 'log' | 'setting'
 
-/** Primary IA (方案 A): 概览 / 接入 / 路由 / 流量 / 设置 */
-export const PRIMARY_NAV: NavItem[] = ['home', 'group', 'log', 'setting']
-
-/** Advanced pages collapsed under "更多" */
-export const ADVANCED_NAV: NavItem[] = ['channel', 'model']
-
-/** Full order for direction animation (primary first, then advanced). */
-export const NAV_ORDER: NavItem[] = [...PRIMARY_NAV, ...ADVANCED_NAV]
+export const NAV_ORDER: NavItem[] = ['home', 'channel', 'group', 'log', 'setting']
 
 interface NavState {
     activeItem: NavItem
@@ -48,12 +40,11 @@ export const useNavStore = create<NavState>()(
             merge: (persisted, current) => {
                 const p = (persisted || {}) as Partial<NavState>
                 const active = p.activeItem
-                const valid = active && NAV_ORDER.includes(active as NavItem)
-                    ? (active as NavItem)
+                const valid = active && NAV_ORDER.includes(active)
+                    ? active
                     : current.activeItem
                 return {
                     ...current,
-                    ...p,
                     activeItem: valid,
                 }
             },

@@ -15,8 +15,10 @@ import (
 
 	"github.com/tmaxmax/go-sse"
 	"github.com/xuanli27/octopus/internal/relay/stream"
+	openaiInbound "github.com/xuanli27/octopus/internal/transformer/inbound/openai"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/transformer/outbound"
+	openaiOutbound "github.com/xuanli27/octopus/internal/transformer/outbound/openai"
 	"github.com/xuanli27/octopus/internal/utils/log"
 )
 
@@ -186,9 +188,22 @@ func (ra *relayAttempt) transformStreamData(ctx context.Context, data []byte) ([
 }
 
 func (ra *relayAttempt) transformStreamFrame(ctx context.Context, frame model.StreamFrame, passthrough bool) ([]byte, error) {
+	if !passthrough {
+		if out, ok := ra.outAdapter.(*openaiOutbound.ChatOutbound); ok {
+			if in, ok := ra.inAdapter.(*openaiInbound.ChatInbound); ok {
+				if data, actual, handled := out.Decoder.RelayTextDelta(ctx, frame, &in.Encoder, ra.requestModel); handled {
+					ra.observeResponseModelName(actual)
+					return data, nil
+				}
+			}
+		}
+	}
 	ra.observeResponseModel(frame.Data)
 	if err := upstreamPayloadError(frame.Data, frame.Event); err != nil {
 		return nil, err
+	}
+	if passthrough {
+		_, frame.ObserveOnly = ra.inAdapter.(model.InboundPassthroughObserver)
 	}
 	events, ok, err := ra.decodeOutboundStreamFrame(ctx, frame)
 	if err != nil {

@@ -174,7 +174,7 @@ export function ProxyPoolDialog() {
     const setOpen = useProxyPoolDialogStore((state) => state.setOpen);
     const clearFocus = useProxyPoolDialogStore((state) => state.clearFocus);
     const requestJump = useJumpStore((state) => state.requestJump);
-    const { data: proxies = [], isLoading, error } = useProxyConfigurationList();
+    const { data: proxies = [], isLoading, error } = useProxyConfigurationList(isOpen);
     const createProxy = useCreateProxyConfiguration();
     const updateProxy = useUpdateProxyConfiguration();
     const deleteProxy = useDeleteProxyConfiguration();

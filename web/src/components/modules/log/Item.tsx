@@ -8,7 +8,7 @@ import JsonView from '@uiw/react-json-view';
 import { githubDarkTheme } from '@uiw/react-json-view/githubDark';
 import { githubLightTheme } from '@uiw/react-json-view/githubLight';
 import { useTheme } from 'next-themes';
-import { getLogDetail, type RelayLog, type RelayLogWSMode, type RelayLogWSExecMode, type RelayLogWSRecovery, type ChannelAttempt, type AttemptStatus, type LogSiteActionTarget as ApiLogSiteActionTarget, type LogSiteActionTargets as ApiLogSiteActionTargets } from '@/api/endpoints/log';
+import { getLogDetail, getLogSiteActionTargets, type RelayLog, type RelayLogWSMode, type RelayLogWSExecMode, type RelayLogWSRecovery, type ChannelAttempt, type AttemptStatus, type LogSiteActionTarget as ApiLogSiteActionTarget, type LogSiteActionTargets as ApiLogSiteActionTargets } from '@/api/endpoints/log';
 import { getModelIcon } from '@/lib/model-icons';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -74,6 +74,13 @@ function formatDuration(ms: number): string {
     if (ms < 1000) return `${ms}ms`;
     return `${(ms / 1000).toFixed(2)}s`;
 }
+
+// Keep the usual six digits while showing sub-microdollar token prices.
+const costFormat = new Intl.NumberFormat('en-US', {
+    useGrouping: false,
+    minimumFractionDigits: 6,
+    maximumFractionDigits: 9,
+});
 
 function formatDurationCompact(ms: number): string {
     if (ms < 1000) return `${ms}ms`;
@@ -617,8 +624,9 @@ function buildLogDiagnosticReport(log: RelayLog): string {
     return lines.join('\n');
 }
 
-export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogSiteActionTargets | null }) {
+export function LogCard({ log }: { log: RelayLog }) {
     const t = useTranslations('log.card');
+    const displayCost = costFormat.format(log.cost);
     const displayActualModelName = useMemo(
         () => log.actual_model_name?.trim() || log.request_model_name?.trim() || '',
         [log.actual_model_name, log.request_model_name],
@@ -647,7 +655,8 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
     const [pendingDisableKey, setPendingDisableKey] = useState<string | null>(null);
     const [detailLog, setDetailLog] = useState<RelayLog | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
-    const [detailRequestID, setDetailRequestID] = useState(0);
+    const [detailOpen, setDetailOpen] = useState(false);
+    const [siteTargets, setSiteTargets] = useState<LogSiteActionTargets | null>(null);
 
     const attemptTargets = siteTargets?.attempt_targets ?? [];
     const legacyErrorTarget = siteTargets?.legacy_error_target ?? null;
@@ -657,8 +666,17 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
     const DiagnosticIcon = diagnosticIcon;
     const displayLog = detailLog ?? log;
 
+    const handleDetailOpenChange = (open: boolean) => {
+        setDetailOpen(open);
+        setDetailLoading(open);
+        if (!open) {
+            setDetailLog(null);
+            setSiteTargets(null);
+        }
+    };
+
     useEffect(() => {
-        if (detailRequestID === 0 || detailLog) return;
+        if (!detailOpen) return;
         let cancelled = false;
         getLogDetail(log.id)
             .then((item) => {
@@ -672,10 +690,19 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
             .finally(() => {
                 if (!cancelled) setDetailLoading(false);
             });
+        if (showDiagnosticPanel) {
+            getLogSiteActionTargets(log.id)
+                .then((targets) => {
+                    if (!cancelled) setSiteTargets(targets);
+                })
+                .catch(() => {
+                    if (!cancelled) setSiteTargets(null);
+                });
+        }
         return () => {
             cancelled = true;
         };
-    }, [detailLog, detailRequestID, log.id]);
+    }, [detailOpen, log.id, showDiagnosticPanel]);
 
     const openDisableDialog = (target: LogSiteActionTarget) => {
         if (!target.can_disable_model || target.model_disabled) return;
@@ -733,14 +760,8 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
 
     return (
         <TooltipProvider>
-            <MorphingDialog>
+            <MorphingDialog open={detailOpen} onOpenChange={handleDetailOpenChange}>
                 <MorphingDialogTrigger
-                    onClick={() => {
-                        if (!detailLog && !detailLoading) {
-                            setDetailLoading(true);
-                            setDetailRequestID((value) => value + 1);
-                        }
-                    }}
                     className={cn(
                         'rounded-3xl border bg-card w-full text-left',
                         hasError ? 'border-destructive/40' : 'border-border',
@@ -830,7 +851,7 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
                                 <div className="flex items-center gap-1.5">
                                     <DollarSign className="size-3.5 shrink-0 text-emerald-500" />
                                     <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                                        {t('cost')} {Number(log.cost).toFixed(6)}
+                                        {t('cost')} {displayCost}
                                     </span>
                                 </div>
                             </div>
@@ -1132,11 +1153,19 @@ export function LogCard({ log, siteTargets }: { log: RelayLog; siteTargets: LogS
                                 <Zap className="size-3.5 text-amber-500" />
                                 <span>{t('duration')}: {formatDurationCompact(log.ftut)} / {formatDurationCompact(log.use_time)}</span>
                             </div>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                                 <DollarSign className="size-3.5 text-emerald-500" />
                                 <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                                    {t('cost')}: {Number(log.cost).toFixed(6)}
+                                    {t('cost')}: {displayCost}
                                 </span>
+                                {log.billing_model ? (
+                                    <span className="text-muted-foreground">
+                                        {log.billing_model} · {log.billing_tier || 'standard'}
+                                        {log.long_context && <span> · {t('longContext')}</span>}
+                                    </span>
+                                ) : log.billing_tier && !hasError ? (
+                                    <span className="text-muted-foreground">{t('noPrice')}</span>
+                                ) : null}
                             </div>
                         </div>
                     </MorphingDialogContent>

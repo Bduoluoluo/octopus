@@ -16,6 +16,67 @@ type StreamDecoder struct {
 	closed  bool
 }
 
+// RelayTextDelta handles the common Chat-to-Chat case without decoding and
+// rebuilding arbitrary extension maps. Any extra field, tool, error, usage
+// or finish marker goes through the complete codec instead.
+func (decoder *StreamDecoder) RelayTextDelta(ctx context.Context, frame model.StreamFrame, encoder *StreamEncoder, downstreamModel string) ([]byte, string, bool) {
+	if ctx.Err() != nil || decoder.closed || decoder.done || encoder.done ||
+		(frame.Event != "" && frame.Event != "message") || !bytes.Contains(frame.Data, []byte(`"content"`)) {
+		return nil, "", false
+	}
+	var chunk struct {
+		ID                string `json:"id"`
+		Object            string `json:"object"`
+		Model             string `json:"model"`
+		Created           int64  `json:"created"`
+		ServiceTier       string `json:"service_tier,omitempty"`
+		SystemFingerprint string `json:"system_fingerprint,omitempty"`
+		Choices           []struct {
+			Index int `json:"index"`
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+			FinishReason *string          `json:"finish_reason"`
+			Logprobs     *json.RawMessage `json:"logprobs"`
+		} `json:"choices"`
+		Usage *json.RawMessage `json:"usage"`
+	}
+	parser := json.NewDecoder(bytes.NewReader(frame.Data))
+	parser.DisallowUnknownFields()
+	if parser.Decode(&chunk) != nil || len(bytes.TrimSpace(frame.Data[parser.InputOffset():])) != 0 ||
+		chunk.Object != "chat.completion.chunk" || len(chunk.Choices) != 1 || chunk.Usage != nil {
+		return nil, "", false
+	}
+	choice := chunk.Choices[0]
+	if choice.Index < 0 || choice.Delta.Content == "" || choice.FinishReason != nil || choice.Logprobs != nil {
+		return nil, "", false
+	}
+	actualModel := chunk.Model
+	if downstreamModel != "" && actualModel != "" {
+		chunk.Model = downstreamModel
+	}
+	data, err := json.Marshal(chunk)
+	if err != nil {
+		return nil, "", false
+	}
+	if decoder.choices == nil {
+		decoder.choices = make(map[int]bool)
+	}
+	if _, exists := decoder.choices[choice.Index]; !exists {
+		decoder.choices[choice.Index] = false
+	}
+	encoder.aggregator.AddEvents([]model.StreamEvent{{
+		Kind: model.StreamEventKindTextDelta, ID: chunk.ID, Model: actualModel, Index: choice.Index,
+		Created: chunk.Created, ServiceTier: chunk.ServiceTier, SystemFingerprint: chunk.SystemFingerprint,
+		Delta: &model.StreamDelta{Text: choice.Delta.Content},
+	}})
+	output := make([]byte, 0, len(data)+8)
+	output = append(output, "data: "...)
+	output = append(output, data...)
+	output = append(output, '\n', '\n')
+	return output, actualModel, true
+}
+
 func (decoder *StreamDecoder) Push(ctx context.Context, frame model.StreamFrame) ([]model.StreamEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -6,9 +6,12 @@ import (
 )
 
 type StreamFrame struct {
-	Event string `json:"event,omitempty"`
-	Data  []byte `json:"data,omitempty"`
-	ID    string `json:"id,omitempty"`
+	// ObserveOnly means the relay already forwards the original frame.
+	// Decoders still validate and accumulate content, but need no wire copy.
+	ObserveOnly bool   `json:"-"`
+	Event       string `json:"event,omitempty"`
+	Data        []byte `json:"data,omitempty"`
+	ID          string `json:"id,omitempty"`
 }
 
 type ProtocolFields map[string]json.RawMessage

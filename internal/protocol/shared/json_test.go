@@ -10,6 +10,11 @@ func TestRewriteRequestModelPreservesOtherFields(t *testing.T) {
 			`{"model":"upstream","mo\u0064el":"upstream","input":"ok"}`},
 		{`{"model":"upstream","input":"  keep  "}`, `{"model":"upstream","input":"  keep  "}`},
 		{`{}`, `{"model":"upstream"}`},
+		{`{"a":"model","quote":"a\\\"b}","items":[{}, {"model":"inner"}],"model" : null  }`,
+			`{"a":"model","quote":"a\\\"b}","items":[{}, {"model":"inner"}],"model" : "upstream"  }`},
+		{`{"model":{"a":[1,2]},"nested":{"model":"ok"},"model":"old"}`,
+			`{"model":"upstream","nested":{"model":"ok"},"model":"upstream"}`},
+		{`{"nested":{"model":"ok"},"id":9007199254740999}`, `{"nested":{"model":"ok"},"id":9007199254740999,"model":"upstream"}`},
 	} {
 		body := []byte(tc.body)
 		got, err := RewriteRequestModel(body, "upstream")

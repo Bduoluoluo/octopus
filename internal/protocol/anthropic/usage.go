@@ -25,6 +25,7 @@ type Usage struct {
 
 	// Available options: standard, priority, batch
 	ServiceTier string `json:"service_tier,omitempty"`
+	Speed       string `json:"speed,omitempty"`
 
 	// For moonshot anthropic endpoint, it uses cached tokens instead of cache read input tokens.
 	CachedTokens int64 `json:"cached_tokens,omitempty"`
@@ -69,10 +70,23 @@ func MergeUsage(previous, next *Usage) *Usage {
 	if _, exists := next.Fields["service_tier"]; exists {
 		merged.ServiceTier = next.ServiceTier
 	}
+	if next.Speed != "" {
+		merged.Speed = next.Speed
+	}
 	return &merged
 }
 
 type CacheCreation struct {
 	Ephemeral5mInputTokens int64 `json:"ephemeral_5m_input_tokens"`
 	Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+}
+
+func (u *Usage) BillingTier() string {
+	if u == nil {
+		return ""
+	}
+	if u.Speed != "" {
+		return u.Speed
+	}
+	return u.ServiceTier
 }

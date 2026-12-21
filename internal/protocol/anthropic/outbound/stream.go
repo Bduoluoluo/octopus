@@ -22,6 +22,10 @@ func (o *MessageOutbound) TransformStreamFrame(ctx context.Context, frame model.
 	if err != nil {
 		o.streamError = err
 	}
+	// Native metadata is needed to validate signatures, tools and terminal events.
+	if frame.ObserveOnly && len(events) == 1 && events[0].Kind == model.StreamEventKindTextDelta {
+		return events, err
+	}
 	if err == nil && len(events) > 0 && json.Valid(frame.Data) {
 		for index := range events {
 			fields := model.ProtocolFields{"stream_frame_projection": json.RawMessage("true")}
@@ -83,7 +87,7 @@ func (o *MessageOutbound) transformFrame(ctx context.Context, frame model.Stream
 		if usage != nil {
 			o.wireUsage = wire.MergeUsage(o.wireUsage, usage)
 			o.streamUsage = convertAnthropicUsage(o.wireUsage)
-			appendEvent(model.StreamEvent{Kind: model.StreamEventKindUsageDelta, Usage: o.streamUsage})
+			appendEvent(model.StreamEvent{Kind: model.StreamEventKindUsageDelta, Usage: o.streamUsage, ServiceTier: o.wireUsage.BillingTier()})
 		}
 	}
 	appendNative := func() {
@@ -224,7 +228,7 @@ func (o *MessageOutbound) transformFrame(ctx context.Context, frame model.Stream
 	case "message_stop":
 		o.terminal = true
 		if o.streamUsage != nil {
-			appendEvent(model.StreamEvent{Kind: model.StreamEventKindUsageDelta, Usage: o.streamUsage})
+			appendEvent(model.StreamEvent{Kind: model.StreamEventKindUsageDelta, Usage: o.streamUsage, ServiceTier: o.wireUsage.BillingTier()})
 		}
 		appendEvent(model.StreamEvent{Kind: model.StreamEventKindDone})
 	case "error":

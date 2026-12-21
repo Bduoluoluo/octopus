@@ -7,7 +7,6 @@ import { SettingAccount } from './Account';
 import { SettingInfo } from './Info';
 import { SettingNetwork } from './Network';
 import { SettingReliability } from './Reliability';
-import { SettingSyncTasks } from './SyncTasks';
 import { SettingData } from './Data';
 
 export function Setting() {
@@ -20,7 +19,6 @@ export function Setting() {
                 <SettingNetwork key="setting-network" />
                 <SettingAccount key="setting-account" />
                 <SettingReliability key="setting-reliability" />
-                <SettingSyncTasks key="setting-sync-tasks" />
                 <SettingData key="setting-data" />
             </PageWrapper>
         </div>

@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { AlertTriangle, Calendar, Clock, Database, Download, FileArchive, ScrollText, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/common/Toast';
 import { SettingKey, useExportDB, useImportDB } from '@/api/endpoints/setting';
@@ -15,6 +16,10 @@ export function SettingData() {
     const t = useTranslations('setting');
 
     // 历史日志与统计持久化
+    const logContent = useSettingField(SettingKey.RelayLogContent);
+    const replaySize = useSettingField(SettingKey.ResponsesReplayMaxMB);
+    const replayTTL = useSettingField(SettingKey.ResponsesReplayTTLMinutes);
+    const bodyBudget = useSettingField(SettingKey.RelayBodyBudgetMB);
     const logEnabled = useSettingToggle(SettingKey.RelayLogKeepEnabled);
     const keepPeriod = useSettingField(SettingKey.RelayLogKeepPeriod);
     const maxDBSize = useSettingField(SettingKey.RelayLogMaxDBSizeMB);
@@ -102,6 +107,18 @@ export function SettingData() {
             <SettingRow icon={ScrollText} label={t('log.enabled.label')}>
                 <Switch checked={logEnabled.enabled} onCheckedChange={logEnabled.toggle} />
             </SettingRow>
+            <SettingRow icon={ScrollText} label={t('log.content.label')} tooltip={t('log.content.hint')}>
+                <Select value={logContent.value || 'metadata'} onValueChange={logContent.commit}>
+                    <SelectTrigger className="w-48 rounded-xl">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-xl">
+                        {(['metadata', 'errors', 'full'] as const).map((mode) => (
+                            <SelectItem key={mode} value={mode}>{t(`log.content.${mode}`)}</SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </SettingRow>
             <SettingRow icon={Calendar} label={t('log.keepPeriod.label')}>
                 <Input
                     type="number"
@@ -138,7 +155,26 @@ export function SettingData() {
                 </Button>
             </SettingRow>
 
-            {/* 备份导出 */}
+            <SettingSection title={t('memory.title')} />
+            {[
+                { name: 'replaySize', field: replaySize, min: 0, max: 1048576 },
+                { name: 'replayTTL', field: replayTTL, min: 1, max: 1440 },
+                { name: 'bodyBudget', field: bodyBudget, min: 0, max: 1048576 },
+            ].map(({ name, field, min, max }) => (
+                <SettingRow key={name} icon={Database} label={t(`memory.${name}.label`)} tooltip={t(`memory.${name}.hint`)}>
+                    <Input
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={1}
+                        value={field.value}
+                        onChange={(e) => field.setValue(e.target.value)}
+                        onBlur={field.save}
+                        className="w-48 rounded-xl"
+                    />
+                </SettingRow>
+            ))}
+
             <SettingSection title={t('backup.export.title')} />
             <div className="space-y-3">
                 <div className="flex items-center justify-between gap-4">

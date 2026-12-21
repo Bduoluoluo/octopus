@@ -414,7 +414,7 @@ func TestProjectAccountPreservesManagedKeyUsageForUnchangedTokens(t *testing.T) 
 	}
 }
 
-func TestProjectAccountSyncsProjectedModelPrices(t *testing.T) {
+func TestProjectAccountDoesNotPinAutomaticPrices(t *testing.T) {
 	ctx := setupProjectTestDB(t)
 	_, account := createProjectionFixture(t, ctx)
 
@@ -422,10 +422,9 @@ func TestProjectAccountSyncsProjectedModelPrices(t *testing.T) {
 		t.Fatalf("ProjectAccount returned error: %v", err)
 	}
 
-	if got, err := op.LLMGet("gpt-4o-mini"); err != nil {
-		t.Fatalf("expected gpt-4o-mini price to be inserted: %v", err)
-	} else if got.Input <= 0 || got.Output <= 0 {
-		t.Fatalf("unexpected projected price for gpt-4o-mini: %+v", got)
+	var count int64
+	if err := dbpkg.GetDB().Model(&model.LLMInfo{}).Where("name = ?", "gpt-4o-mini").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("projected model must not pin a price in the legacy table: count=%d err=%v", count, err)
 	}
 }
 

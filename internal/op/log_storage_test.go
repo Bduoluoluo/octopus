@@ -141,11 +141,41 @@ func TestRelayLogStorageLimitPreservesNonLogData(test *testing.T) {
 	if err := db.GetDB().Create(&account).Error; err != nil {
 		test.Fatal(err)
 	}
-	if err := relayLogEnforceStorageLimit(ctx, 0); err == nil {
+	if err := relayLogEnforceStorageLimit(ctx, 0, true); err == nil {
 		test.Fatal("expected an error when non-log data alone exceeds the limit")
 	}
 	var saved model.User
 	if err := db.GetDB().First(&saved, account.ID).Error; err != nil || saved.Password != account.Password {
 		test.Fatalf("non-log data modified: %v", err)
+	}
+}
+
+func TestLogActionTargetsUseRequestedAccountsAndAttempts(t *testing.T) {
+	ctx := setupSiteOpTestDB(t)
+	site, account := createSiteOpTestSiteAccount(t, ctx, "action-site", "action-account")
+	const channelID = 1234567
+	channelCache.Set(channelID, model.Channel{ID: channelID, Name: "projected"})
+	t.Cleanup(func() { channelCache.Del(channelID) })
+	const logID = 46521
+	for _, row := range []any{
+		&model.SiteChannelBinding{SiteID: site.ID, SiteAccountID: account.ID, ChannelID: channelID, GroupKey: "group-a"},
+		&model.SiteUserGroup{SiteAccountID: account.ID, GroupKey: "group-a", Name: "Group A"},
+		&model.SiteModel{SiteAccountID: account.ID, GroupKey: "group-a", ModelName: "gpt-5.5", Disabled: true},
+		&model.RelayLog{ID: logID, ChannelId: channelID, ActualModelName: "gpt-5.5", Error: "failed",
+			Attempts: []model.ChannelAttempt{{ChannelID: channelID, ModelName: "gpt-5.5"}, {ChannelID: channelID, ModelName: "other"}}},
+	} {
+		if err := db.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions, err := RelayLogSiteActionTargets(ctx, []int64{logID, logID + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := actions[logID]
+	if len(actions) != 1 || len(got.AttemptTargets) != 2 || got.AttemptTargets[0] == nil || got.AttemptTargets[1] != nil ||
+		got.LegacyErrorTarget == nil || got.LegacyErrorTarget.SiteName != site.Name || got.LegacyErrorTarget.AccountName != account.Name ||
+		got.LegacyErrorTarget.GroupName != "Group A" || !got.LegacyErrorTarget.ModelDisabled {
+		t.Fatalf("unexpected projected log actions: %+v", got)
 	}
 }

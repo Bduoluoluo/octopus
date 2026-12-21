@@ -14,10 +14,10 @@ export interface Setting {
 export const SettingKey = {
     ProxyURL: 'proxy_url',
     StatsSaveInterval: 'stats_save_interval',
-    ModelInfoUpdateInterval: 'model_info_update_interval',
-    SyncLLMInterval: 'sync_llm_interval',
-    SiteSyncInterval: 'site_sync_interval',
-    SiteCheckinInterval: 'site_checkin_interval',
+    RelayLogContent: 'relay_log_content',
+    ResponsesReplayMaxMB: 'responses_replay_max_mb',
+    ResponsesReplayTTLMinutes: 'responses_replay_ttl_minutes',
+    RelayBodyBudgetMB: 'relay_body_budget_mb',
     RelayLogKeepEnabled: 'relay_log_keep_enabled',
     RelayLogKeepPeriod: 'relay_log_keep_period',
     RelayLogMaxDBSizeMB: 'relay_log_max_db_size_mb',
@@ -56,8 +56,9 @@ export const SettingKey = {
  * 
  * settings?.forEach(setting => console.log(setting.key, setting.value));
  */
-export function useSettingList() {
+export function useSettingList(enabled = true) {
     return useQuery({
+        enabled,
         queryKey: ['settings', 'list'],
         queryFn: async () => {
             return apiClient.get<Setting[]>('/api/v1/setting/list');
@@ -66,8 +67,8 @@ export function useSettingList() {
     });
 }
 
-export function useSettingValue(key: string, defaultValue = '') {
-    const { data: settings, ...query } = useSettingList();
+export function useSettingValue(key: string, defaultValue = '', enabled = true) {
+    const { data: settings, ...query } = useSettingList(enabled);
     return {
         ...query,
         value: settings?.find((setting) => setting.key === key)?.value ?? defaultValue,

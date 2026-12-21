@@ -197,8 +197,9 @@ function invalidateChannelRelated(queryClient: ReturnType<typeof useQueryClient>
     queryClient.invalidateQueries({ queryKey: ['public-models', 'pending'] });
 }
 
-export function useChannelList() {
+export function useChannelList(enabled = true) {
     return useQuery({
+        enabled,
         queryKey: ['channels', 'list'],
         queryFn: async () => {
             return apiClient.get<ChannelServer[]>('/api/v1/channel/list');

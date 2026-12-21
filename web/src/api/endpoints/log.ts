@@ -2,7 +2,7 @@ import type { InfiniteData } from '@tanstack/react-query';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient, API_BASE_URL } from '../client';
 import { logger } from '@/lib/logger';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /**
  * 尝试状态
@@ -59,6 +59,9 @@ export interface RelayLog {
     time: number;                // 时间戳
     request_model_name: string;  // 请求模型名称
     model_mismatch?: boolean;
+    billing_model?: string;
+    billing_tier?: string;
+    long_context?: boolean;
     upstream_request_model?: string;
     upstream_response_model?: string;
     request_api_key_name?: string; // 请求使用的 API Key 名称
@@ -190,42 +193,15 @@ export function useLogPage(params: LogListParams) {
     });
 }
 
-/**
- * 清空日志 Hook
- * 
- * @example
- * const clearLogs = useClearLogs();
- * 
- * clearLogs.mutate();
- */
 export async function getLogDetail(id: number): Promise<RelayLog> {
     return apiClient.get<RelayLog>(`/api/v1/log/${id}`);
 }
 
-export function useLogSiteActionTargets(ids: number[], enabled = true) {
-    const stableIds = useMemo(() => Array.from(new Set(ids.filter((id) => id > 0))).sort((a, b) => a - b), [ids]);
-    return useQuery({
-        queryKey: ['logs', 'site-action-targets', stableIds],
-        queryFn: async () => {
-            if (stableIds.length === 0) return {} as Record<number, LogSiteActionTargets>;
-            const chunkSize = 100;
-            const chunks: number[][] = [];
-            for (let i = 0; i < stableIds.length; i += chunkSize) {
-                chunks.push(stableIds.slice(i, i + chunkSize));
-            }
-            const results = await Promise.all(
-                chunks.map((chunk) =>
-                    apiClient.get<Record<number, LogSiteActionTargets>>(
-                        `/api/v1/log/site-action-targets?ids=${chunk.join(',')}`,
-                    ),
-                ),
-            );
-            return Object.assign({}, ...results) as Record<number, LogSiteActionTargets>;
-        },
-        enabled: enabled && stableIds.length > 0,
-        staleTime: 30000,
-        refetchOnWindowFocus: false,
-    });
+export async function getLogSiteActionTargets(id: number) {
+    const targets = await apiClient.get<Record<number, LogSiteActionTargets>>(
+        `/api/v1/log/site-action-targets?ids=${id}`,
+    );
+    return targets[id] ?? null;
 }
 
 export function useClearLogs() {
@@ -237,7 +213,7 @@ export function useClearLogs() {
         },
         onSuccess: () => {
             logger.log('日志清空成功');
-            queryClient.invalidateQueries({ queryKey: ['logs'] });
+            void queryClient.resetQueries({ queryKey: ['logs'] });
         },
         onError: (error) => {
             logger.error('日志清空失败:', error);
@@ -247,33 +223,25 @@ export function useClearLogs() {
 
 const logsInfiniteQueryKey = (pageSize: number, filters?: UseLogsOptions['filters']) => ['logs', 'infinite', pageSize, logFiltersKey(filters)] as const;
 
-/**
- * 日志管理 Hook
- * 整合初始加载、SSE 实时推送、滚动加载更多
- * 
- * @example
- * const { logs, isConnected, hasMore, isLoadingMore, loadMore, clear } = useLogs();
- * 
- * // logs 自动包含历史日志和实时日志，按时间倒序
- * logs.forEach(log => console.log(log.request_model_name));
- * 
- * // 滚动到底部时加载更多
- * if (hasMore && !isLoadingMore) loadMore();
- */
+type CursorPage = Omit<LogPageResponse, 'total'>;
+type LogPages = InfiniteData<CursorPage, LogCursor | null>;
+
+function newestFirst(a: RelayLog, b: RelayLog) {
+    return b.time - a.time || b.id - a.id;
+}
+
 export function useLogs(options: UseLogsOptions = {}) {
-    const { pageSize = 20, filters, mode = 'stream' } = options;
+    const { pageSize = 20, filters, mode = 'paged' } = options;
     const streamEnabled = mode === 'stream';
-
+    const [visible, setVisible] = useState(true);
     const [isConnected, setIsConnected] = useState(false);
+    const [hasUpdates, setHasUpdates] = useState(false);
     const [error, setError] = useState<Error | null>(null);
-    const eventSourceRef = useRef<EventSource | null>(null);
-
     const queryClient = useQueryClient();
-
-    type CursorPage = { logs: RelayLog[]; next_cursor?: LogCursor | null; has_more: boolean; warning?: string; search_mode?: string };
+    const queryKey = useMemo(() => logsInfiniteQueryKey(pageSize, filters), [pageSize, filters]);
 
     const logsQuery = useInfiniteQuery({
-        queryKey: logsInfiniteQueryKey(pageSize, filters),
+        queryKey,
         initialPageParam: null as LogCursor | null,
         queryFn: async ({ pageParam }) => {
             const params = new URLSearchParams();
@@ -303,7 +271,9 @@ export function useLogs(options: UseLogsOptions = {}) {
         },
         staleTime: 0,
         refetchOnMount: 'always',
-        refetchOnWindowFocus: streamEnabled,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        gcTime: 0,
     });
 
     const logs = useMemo(() => {
@@ -319,7 +289,7 @@ export function useLogs(options: UseLogsOptions = {}) {
             }
         }
 
-        merged.sort((a, b) => b.time - a.time);
+        merged.sort(newestFirst);
         return merged;
     }, [logsQuery.data]);
 
@@ -334,16 +304,56 @@ export function useLogs(options: UseLogsOptions = {}) {
         }
     }, [logsQuery]);
 
+    // A manual refresh starts over at the newest page. Refetching an infinite
+    // query in place would replay every cursor the user has scrolled through.
+    const refetch = useCallback(() => {
+        setHasUpdates(false);
+        return queryClient.resetQueries({ queryKey, exact: true });
+    }, [queryClient, queryKey]);
+
     useEffect(() => {
-        if (!streamEnabled) {
-            eventSourceRef.current?.close();
-            eventSourceRef.current = null;
-            return;
-        }
+        if (!streamEnabled) return;
+        const updateVisibility = () => setVisible(!document.hidden);
+        updateVisibility();
+        document.addEventListener('visibilitychange', updateVisibility);
+        return () => document.removeEventListener('visibilitychange', updateVisibility);
+    }, [streamEnabled]);
+
+    useEffect(() => {
+        if (!streamEnabled || !visible || document.hidden) return;
 
         let cancelled = false;
+        let source: EventSource | null = null;
         let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
         let retryAttempt = 0;
+        const batch = new Map<number, RelayLog>();
+        let overflow = false;
+
+        const flush = () => {
+            flushTimer = null;
+            const data = queryClient.getQueryData<LogPages>(queryKey);
+            if (!data || data.pages.length !== 1 || queryClient.isFetching({ queryKey, exact: true })) {
+                // Keep older pages and their cursors stable while reading history.
+                setHasUpdates(true);
+            } else {
+                const first = data.pages[0];
+                for (const entry of first.logs) batch.set(entry.id, entry);
+                const newest = [...batch.values()].sort(newestFirst);
+                const logs = newest.slice(0, pageSize);
+                const last = logs[logs.length - 1];
+                const hasMore = first.has_more || overflow || newest.length > pageSize;
+                const page = {
+                    ...first,
+                    logs,
+                    has_more: hasMore,
+                    next_cursor: hasMore ? { time: last.time, id: last.id } : null,
+                };
+                queryClient.setQueryData<LogPages>(queryKey, { ...data, pages: [page] });
+            }
+            batch.clear();
+            overflow = false;
+        };
 
         const scheduleReconnect = () => {
             if (cancelled) return;
@@ -361,49 +371,51 @@ export function useLogs(options: UseLogsOptions = {}) {
                 if (cancelled) return;
 
                 const eventSource = new EventSource(`${API_BASE_URL}/api/v1/log/stream?token=${token}&include_content=false`);
-                eventSourceRef.current = eventSource;
+                source = eventSource;
 
                 eventSource.onopen = () => {
+                    if (cancelled || source !== eventSource) return;
                     retryAttempt = 0;
                     setIsConnected(true);
                     setError(null);
-                    if (isReconnect) {
-                        queryClient.invalidateQueries({ queryKey: logsInfiniteQueryKey(pageSize, filters) });
+                    // Closing the tab or changing filters can leave a gap.
+                    // Catch up only the newest page on a fresh connection.
+                    const cached = queryClient.getQueryData<LogPages>(queryKey);
+                    if (cached?.pages.length === 1 && !queryClient.isFetching({ queryKey, exact: true })) {
+                        setHasUpdates(false);
+                        void queryClient.refetchQueries({ queryKey, exact: true, type: 'active' });
+                    } else if (isReconnect || (cached?.pages.length ?? 0) > 1) {
+                        setHasUpdates(true);
                     }
                 };
 
                 eventSource.onmessage = (event) => {
+                    if (cancelled || source !== eventSource) return;
                     try {
                         const log: RelayLog = JSON.parse(event.data);
-                        queryClient.setQueryData(
-                            logsInfiniteQueryKey(pageSize, filters),
-                            (old: InfiniteData<CursorPage, LogCursor | null> | undefined) => {
-                                if (!old) {
-                                    return { pages: [{ logs: [log], has_more: false, next_cursor: null }], pageParams: [null] };
-                                }
-
-                                const exists = old.pages.some((p) => p?.logs.some((x) => x.id === log.id));
-                                if (exists) return old;
-
-                                const firstPage = old.pages[0] ?? { logs: [], has_more: false, next_cursor: null };
-                                const prepended = [log, ...firstPage.logs];
-                                const nextFirstPage = { ...firstPage, logs: prepended.slice(0, pageSize) };
-                                if (prepended.length > pageSize && old.pages.length > 1) {
-                                    queryClient.invalidateQueries({ queryKey: logsInfiniteQueryKey(pageSize, filters) });
-                                }
-                                return { ...old, pages: [nextFirstPage, ...old.pages.slice(1)] };
+                        batch.set(log.id, log);
+                        if (batch.size > pageSize) {
+                            // Requests can finish out of order. Evict by the same
+                            // timestamp/id order used by the server's cursor.
+                            let oldest = log;
+                            for (const entry of batch.values()) {
+                                if (newestFirst(entry, oldest) > 0) oldest = entry;
                             }
-                        );
+                            batch.delete(oldest.id);
+                            overflow = true;
+                        }
+                        if (!flushTimer) flushTimer = setTimeout(flush, 300);
                     } catch (e) {
                         logger.error('解析日志数据失败:', e);
                     }
                 };
 
                 eventSource.onerror = () => {
+                    if (cancelled || source !== eventSource) return;
                     setIsConnected(false);
                     setError(new Error('SSE 连接断开'));
                     eventSource.close();
-                    eventSourceRef.current = null;
+                    source = null;
                     scheduleReconnect();
                 };
             } catch (e) {
@@ -419,15 +431,15 @@ export function useLogs(options: UseLogsOptions = {}) {
         return () => {
             cancelled = true;
             if (retryTimer) clearTimeout(retryTimer);
-            eventSourceRef.current?.close();
-            eventSourceRef.current = null;
+            if (flushTimer) clearTimeout(flushTimer);
+            source?.close();
             setIsConnected(false);
         };
-    }, [pageSize, filters, queryClient, streamEnabled]);
+    }, [pageSize, queryKey, queryClient, streamEnabled, visible]);
 
     const clear = useCallback(() => {
-        queryClient.removeQueries({ queryKey: logsInfiniteQueryKey(pageSize, filters) });
-    }, [pageSize, filters, queryClient]);
+        queryClient.removeQueries({ queryKey, exact: true });
+    }, [queryKey, queryClient]);
 
     return {
         logs,
@@ -436,7 +448,8 @@ export function useLogs(options: UseLogsOptions = {}) {
         hasMore: !!logsQuery.hasNextPage,
         isLoading: logsQuery.isLoading,
         isLoadingMore: logsQuery.isFetchingNextPage,
-        refetch: logsQuery.refetch,
+        refetch,
+        hasUpdates: streamEnabled && hasUpdates,
         isRefetching: logsQuery.isRefetching,
         loadMore,
         clear,

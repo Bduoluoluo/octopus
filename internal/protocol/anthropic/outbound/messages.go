@@ -1513,6 +1513,7 @@ func convertToLLMResponse(resp *anthropicModel.Message) *model.InternalLLMRespon
 
 	result.Choices = []model.Choice{choice}
 	result.Usage = convertAnthropicUsage(resp.Usage)
+	result.ServiceTier = resp.Usage.BillingTier()
 
 	logAnthropicSignatureAudit("extract", reasoningBlocks)
 
@@ -1577,6 +1578,10 @@ func convertAnthropicUsage(usage *anthropicModel.Usage) *model.Usage {
 	if usage.CacheCreation != nil {
 		result.CacheCreation5mInputTokens = usage.CacheCreation.Ephemeral5mInputTokens
 		result.CacheCreation1hInputTokens = usage.CacheCreation.Ephemeral1hInputTokens
+		if result.CacheCreationInputTokens == 0 {
+			result.CacheCreationInputTokens = result.CacheCreation5mInputTokens + result.CacheCreation1hInputTokens
+			result.TotalTokens += result.CacheCreationInputTokens
+		}
 	}
 
 	if usage.CacheReadInputTokens > 0 {

@@ -151,6 +151,16 @@ The Dockerfile expects the binary at `build/docker/linux/<architecture>/octopus`
 - Model tests and group health probes for OpenAI Chat/Responses channels use streaming `/v1/responses` with `hi`, bundled Codex instructions, the selected model, and a default timeout of 10 seconds per request. The upstream must support Responses; other channel protocols are preserved.
 - In failover groups, Check stops after the first successful candidate; Full probe continues through the remaining candidates. Both check all candidates in other group modes and respect the channel's skip-health-probe setting.
 
+## Automatic billing and resource limits
+
+- Channels has a dedicated navigation entry. Automatic pricing supersedes manual prices. Background synchronization keeps running with its existing configuration after removal of the scheduling panel.
+- Octopus starts with the embedded catalog and the last verified `data/model-prices.cache`. At startup and every ten minutes it checks the [price feed used by Sub2API](https://github.com/Wei-Shaw/model-price-repo). A changed checksum prompts a download. Failed updates leave the last usable prices in place.
+- Traffic details show the billed model, service tier and long-context status. Octopus uses upstream usage when available and estimates missing input counts. Requests with no matching price still run and show a zero cost and a missing-price notice. Local estimates can differ from provider invoices.
+- `priority` and `fast` use model-specific priority pricing or a multiplier, typically 2× and 2.5× for GPT-5.5. `ultrafast` depends on model and request time. For GPT-6.2 Sol and Astra it is 3× before 08:00 UTC on March 1, 2027 and 6× from then on. `flex` uses the published rate or half price. The final outbound tier sets the ceiling. An explicit upstream downgrade can reduce it. Context thresholds include cache reads and writes and apply to the whole request.
+- Traffic defaults to manual refresh. Optional live updates pause while filtering or in a hidden tab. New logs store metadata by default. Settings → Data Management can retain bodies on failure or for every request. Error messages may contain upstream excerpts. Existing logs follow the configured retention policy.
+- HTTP Responses replay defaults to an estimated 32 MiB with a 30-minute lifetime or a shorter route lifetime. It evicts the least recently used records first. Set its capacity to 0 to disable local replay. After eviction, expiration or disabling, a continuation can return 409 if the original upstream connection is unavailable. Start a new conversation in that case.
+- The in-flight request body budget defaults to 128 MiB. Oversized HTTP requests return 413. Temporary exhaustion returns 503 with a retry hint. Set 0 to disable this limit. Total process memory also includes protocol conversions, connection buffers and database caches.
+
 ## License
 
-See [LICENSE](LICENSE). Based on [xuanli27/octopus](https://github.com/xuanli27/octopus); API adaptation derives from [looplj/axonhub](https://github.com/looplj/axonhub), and pricing data comes from [models.dev](https://github.com/sst/models.dev).
+See [LICENSE](LICENSE). Based on [xuanli27/octopus](https://github.com/xuanli27/octopus); API adaptation derives from [looplj/axonhub](https://github.com/looplj/axonhub), billing rules follow [Sub2API](https://github.com/Wei-Shaw/sub2api/blob/v0.2.31/backend/internal/service/billing_service.go), and some legacy fallback prices come from [models.dev](https://github.com/sst/models.dev).

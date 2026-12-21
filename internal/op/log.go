@@ -196,6 +196,7 @@ func enqueueRelayLogPending(relayLog model.RelayLog) bool {
 func relayLogApproxBytes(relayLog model.RelayLog) int64 {
 	size := 256
 	size += len(relayLog.RequestModelName) + len(relayLog.RequestAPIKeyName) + len(relayLog.ChannelName) + len(relayLog.ActualModelName)
+	size += len(relayLog.BillingModel) + len(relayLog.BillingTier)
 	size += len(relayLog.ClientIP) + len(relayLog.RequestContent) + len(relayLog.ResponseContent) + len(relayLog.Error)
 	size += len(relayLog.UpstreamRequestModel) + len(relayLog.UpstreamResponseModel)
 	for _, attempt := range relayLog.Attempts {
@@ -300,7 +301,7 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 	} else {
 		storageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if err := relayLogEnforceStorageLimit(storageCtx, reserveBytes); err != nil {
+		if err := relayLogEnforceStorageLimit(storageCtx, reserveBytes, false); err != nil {
 			return err
 		}
 		result := db.GetDB().WithContext(ctx).CreateInBatches(&batch, relayLogBatchSize)
@@ -344,7 +345,7 @@ func relayLogFlushPendingBatch(ctx context.Context, batchSize int) error {
 
 	storageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return relayLogEnforceStorageLimit(storageCtx, 0)
+	return relayLogEnforceStorageLimit(storageCtx, 0, false)
 }
 
 func relayLogBatchApproxBytes(batch []model.RelayLog) int64 {
@@ -426,17 +427,8 @@ func relayLogMaintainStorage(ctx context.Context) error {
 	relayLogFlushLock.Lock()
 	defer relayLogFlushLock.Unlock()
 	retentionErr := relayLogCleanup(ctx)
-	capacityErr := relayLogEnforceStorageLimit(ctx, 0)
-	var reclaimErr error
-	if db.GetDB().Dialector.Name() == "sqlite" {
-		limitBytes, err := relayLogStorageLimit()
-		if err != nil {
-			reclaimErr = err
-		} else {
-			reclaimErr = db.ReclaimSQLiteStorage(ctx, limitBytes)
-		}
-	}
-	return errors.Join(capacityErr, retentionErr, reclaimErr)
+	capacityErr := relayLogEnforceStorageLimit(ctx, 0, true)
+	return errors.Join(capacityErr, retentionErr)
 }
 
 func relayLogCleanup(ctx context.Context) error {
@@ -785,6 +777,7 @@ func selectRelayLogListFields(query *gorm.DB, includeContent bool) *gorm.DB {
 		"time",
 		"request_model_name",
 		"model_mismatch",
+		"billing_model", "billing_tier", "long_context",
 		"upstream_request_model",
 		"upstream_response_model",
 		"request_api_key_name",

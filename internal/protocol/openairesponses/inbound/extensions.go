@@ -22,15 +22,7 @@ func retainRequestExtensions(request *ResponsesRequest, internal *model.Internal
 	extension := &model.ProtocolExtension{Fields: request.Fields}
 	internal.ProviderExtensions.OpenAIResponses = extension
 	if request.Input.Text == nil && len(request.Input.Items) > 0 {
-		raw := request.Fields["input"]
-		if len(raw) == 0 {
-			var err error
-			raw, err = json.Marshal(request.Input.Items)
-			if err != nil {
-				return err
-			}
-		}
-		internal.SetOpenAIRawInputItems(raw)
+		raw := internal.RawInputItems
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
 			return err

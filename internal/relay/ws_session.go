@@ -17,6 +17,7 @@ type wsConversationState struct {
 	ChannelKeyID      int
 	LastResponseID    string
 	ReplayWindowItems json.RawMessage
+	httpWindow        *replaySegment // immutable prefix of a loaded HTTP continuation
 	Transcript        []transformerModel.Message
 	ReplayAliases     []string
 	ReplayPending     bool
@@ -168,16 +169,12 @@ func (s *wsConversationState) BuildReplayRequest(req *transformerModel.InternalL
 		return nil
 	}
 	replayed := cloneInternalRequest(req)
-	responsesOptions := replayed.GetOpenAIResponsesOptions()
-	responsesOptions.PreviousResponseID = nil
-	responsesOptions.Conversation = nil
-	responsesOptions.RawInputItems = nil
-	replayed.SetOpenAIResponsesOptions(responsesOptions)
-	replayed.SetOpenAIRawInputItems(nil)
+	replayed.PreviousResponseID = nil
+	replayed.Conversation = nil
 	replayed.Messages = retainInstructionMessages(req.Messages)
 
 	// Merge historical replay window and current request into raw input items
-	mergedRawInputItems, ok := buildReplayRawInputItems(s.ReplayWindowItems, s.Transcript, req.OpenAIRawInputItems(), req.Messages)
+	mergedRawInputItems, ok := buildReplayRawInputItems(s.ReplayWindowItems, s.Transcript, req.RawInputItems, req.Messages)
 	if !ok || len(mergedRawInputItems) == 0 {
 		// Merge failed - return nil to signal caller to use original request
 		return nil
@@ -408,7 +405,7 @@ func buildRequestInputItems(currentRawInputItems json.RawMessage, currentMessage
 	// RawInputItems remains the authoritative runtime source for Responses replay
 	// because it preserves exact upstream items that Messages cannot always rebuild.
 	if len(currentRawInputItems) > 0 {
-		return append(json.RawMessage(nil), currentRawInputItems...), true
+		return currentRawInputItems, true
 	}
 	currentItems, err := openaiOutbound.MarshalResponsesInputItems(currentMessages)
 	if err != nil || len(currentItems) == 0 {
@@ -422,9 +419,10 @@ func buildNextReplayWindow(existing json.RawMessage, req *transformerModel.Inter
 		return nil, false
 	}
 	var base json.RawMessage
-	if rawInputItems := req.OpenAIRawInputItems(); req.IsOpenAIExactReplayRequest() && len(rawInputItems) > 0 {
+	rawInputItems := req.RawInputItems
+	if req.IsOpenAIExactReplayRequest() && len(rawInputItems) > 0 {
 		base = rawInputItems
-	} else if currentItems, ok := buildRequestInputItems(req.OpenAIRawInputItems(), req.Messages); ok {
+	} else if currentItems, ok := buildRequestInputItems(rawInputItems, req.Messages); ok {
 		if len(existing) > 0 {
 			merged, ok := mergeRawJSONArray(existing, currentItems)
 			if !ok {

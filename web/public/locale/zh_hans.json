@@ -61,13 +61,11 @@
     "channel": "渠道",
     "group": "路由",
     "key": "密钥",
-    "model": "价格",
     "log": "流量",
     "setting": "设置",
     "connect": "接入",
     "route": "路由",
-    "traffic": "流量",
-    "more": "更多"
+    "traffic": "流量"
   },
   "toolbar": {
     "popover": {
@@ -458,47 +456,20 @@
         "clearing": "清空中..."
       },
       "clearSuccess": "日志已清空",
-      "clearFailed": "清空失败"
+      "clearFailed": "清空失败",
+      "content": {
+        "label": "日志正文",
+        "metadata": "仅记录摘要",
+        "errors": "仅失败时保存正文",
+        "full": "保存全部正文",
+        "hint": "只影响新日志。摘要保留模型、用量、费用和错误信息。错误可能包含上游返回的片段。保存请求和响应正文会增加内存与磁盘占用。"
+      }
     },
     "network": {
       "title": "网络与服务"
     },
     "reliability": {
       "title": "可靠性"
-    },
-    "syncTasks": {
-      "title": "同步与定时任务",
-      "intervalPlaceholder": "间隔（小时）",
-      "last": "上次",
-      "never": "从未执行",
-      "llmSync": {
-        "label": "渠道同步",
-        "button": "立即同步",
-        "pending": "同步中...",
-        "success": "渠道同步成功",
-        "failed": "渠道同步失败"
-      },
-      "llmPrice": {
-        "label": "模型价格更新",
-        "button": "立即更新",
-        "pending": "更新中...",
-        "success": "价格更新成功",
-        "failed": "价格更新失败"
-      },
-      "siteSync": {
-        "label": "站点全量同步",
-        "button": "立即同步",
-        "pending": "同步中...",
-        "success": "已触发后台站点全量同步",
-        "failed": "触发同步失败"
-      },
-      "siteCheckin": {
-        "label": "站点全量签到",
-        "button": "立即签到",
-        "pending": "签到中...",
-        "success": "已触发后台站点全量签到",
-        "failed": "触发签到失败"
-      }
     },
     "data": {
       "title": "数据管理"
@@ -518,6 +489,21 @@
         "orange": "Orange",
         "rose": "Rose",
         "violet": "Violet"
+      }
+    },
+    "memory": {
+      "title": "内存限制",
+      "replaySize": {
+        "label": "HTTP 续接缓存（MiB）",
+        "hint": "按估算大小限制 Responses 续接记录，优先淘汰最久未用的记录。0 关闭本地回放，跨渠道续接可能失败。"
+      },
+      "replayTTL": {
+        "label": "续接保留上限（分钟）",
+        "hint": "每条 HTTP 续接记录最多保留 1 至 1440 分钟，路由设置更短时以路由为准。"
+      },
+      "bodyBudget": {
+        "label": "并发请求体预算（MiB）",
+        "hint": "限制同时转发的原始请求体总大小。单个超限返回 413，临时占满返回 503。0 关闭限制。"
       }
     }
   },
@@ -721,40 +707,6 @@
       "goConnect": "去接入站点"
     }
   },
-  "model": {
-    "create": {
-      "title": "创建模型",
-      "name": "模型名称",
-      "input": "输入价格",
-      "output": "输出价格",
-      "cacheRead": "缓存读取",
-      "cacheWrite": "缓存写入",
-      "submit": "创建",
-      "submitting": "创建中..."
-    },
-    "toast": {
-      "updated": "模型价格已更新",
-      "updateFailed": "更新失败",
-      "deleted": "模型已删除",
-      "deleteFailed": "删除失败"
-    },
-    "card": {
-      "inputCache": "输入/缓存",
-      "outputCache": "输出/缓存",
-      "edit": "编辑",
-      "delete": "删除"
-    },
-    "overlay": {
-      "cancel": "取消",
-      "deleting": "删除中...",
-      "confirmDelete": "确认删除",
-      "input": "输入",
-      "output": "输出",
-      "cacheRead": "缓存读取",
-      "cacheWrite": "缓存写入",
-      "save": "保存"
-    }
-  },
   "log": {
     "modelMismatch": "模型不一致",
     "modelMismatchHint": "上游请求：{requested}；上游返回：{returned}；下游返回：{downstream}",
@@ -811,7 +763,9 @@
       "timeout": "超时",
       "copyReport": "复制排障报告",
       "reportCopied": "排障报告已复制",
-      "reportCopyFailed": "复制失败"
+      "reportCopyFailed": "复制失败",
+      "longContext": "长上下文计费",
+      "noPrice": "未匹配模型价格"
     },
     "filters": {
       "keywordPlaceholder": "搜索模型、API Key 或内容",
@@ -834,7 +788,10 @@
       "all": "全部",
       "error": "仅失败",
       "success": "仅成功"
-    }
+    },
+    "live": "实时",
+    "refreshLatest": "刷新最新记录",
+    "liveFiltered": "筛选期间暂停实时更新"
   },
   "channel": {
     "test": {
@@ -1062,13 +1019,6 @@
       "create_failed": "创建分组失败。",
       "update_failed": "更新分组失败。",
       "delete_failed": "删除分组失败。"
-    },
-    "model": {
-      "price_update_failed": "更新模型价格失败。",
-      "price_delete_failed": "删除模型价格失败。",
-      "create_failed": "创建模型失败。",
-      "update_failed": "更新模型失败。",
-      "delete_failed": "删除模型失败。"
     },
     "relay": {
       "model_not_supported": "当前 API Key 不支持该模型。",

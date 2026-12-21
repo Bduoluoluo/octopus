@@ -9,6 +9,7 @@ import (
 	"github.com/xuanli27/octopus/internal/conf"
 	"github.com/xuanli27/octopus/internal/db"
 	"github.com/xuanli27/octopus/internal/op"
+	"github.com/xuanli27/octopus/internal/price"
 	"github.com/xuanli27/octopus/internal/relay"
 	"github.com/xuanli27/octopus/internal/server"
 	"github.com/xuanli27/octopus/internal/task"
@@ -68,6 +69,8 @@ var startCmd = &cobra.Command{
 			shutdown.Shutdown()
 			os.Exit(1)
 		}
+
+		price.LoadCached()
 
 		if err := server.Start(); err != nil {
 			log.Errorf("server start error: %v", err)

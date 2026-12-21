@@ -1,14 +1,21 @@
 package openaichat
 
+import "github.com/xuanli27/octopus/internal/transformer/model"
+
 type PromptTokensDetails struct {
-	AudioTokens  int64 `json:"audio_tokens"`
-	CachedTokens int64 `json:"cached_tokens"`
+	CacheCreationTokens int64                    `json:"cache_creation_tokens,omitempty"`
+	CacheWriteDetails   *model.CacheWriteDetails `json:"cache_write_tokens_details,omitempty"`
+	CacheWriteTokens    int64                    `json:"cache_write_tokens,omitempty"`
+	ImageTokens         int64                    `json:"image_tokens,omitempty"`
+	AudioTokens         int64                    `json:"audio_tokens"`
+	CachedTokens        int64                    `json:"cached_tokens"`
 	// hidden field, used for internal calculation.
 	WriteCachedTokens int64 `json:"write_cached_tokens,omitempty"`
 }
 
 // CompletionTokensDetails Breakdown of tokens used in a completion.
 type CompletionTokensDetails struct {
+	ImageTokens              int64 `json:"image_tokens,omitempty"`
 	AudioTokens              int64 `json:"audio_tokens"`
 	ReasoningTokens          int64 `json:"reasoning_tokens"`
 	AcceptedPredictionTokens int64 `json:"accepted_prediction_tokens"`

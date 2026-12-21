@@ -24,7 +24,7 @@ const (
 )
 
 func Init() {
-	Register(TaskRelayLogSave, time.Minute, true, func() {
+	Register(TaskRelayLogSave, time.Minute, false, func() {
 		if err := op.RelayLogMaintainStorage(context.Background()); err != nil {
 			log.Warnf("relay log maintenance failed: %v", err)
 		}
@@ -34,14 +34,8 @@ func Init() {
 	SiteSyncJobCleanupTask()
 	Register(TaskSiteSyncJobCleanup, 2*time.Minute, false, SiteSyncJobCleanupTask)
 
-	priceUpdateIntervalHours, err := op.SettingGetInt(model.SettingKeyModelInfoUpdateInterval)
-	if err != nil {
-		log.Errorf("failed to get model info update interval: %v", err)
-		return
-	}
-	priceUpdateInterval := time.Duration(priceUpdateIntervalHours) * time.Hour
-	// 注册价格更新任务
-	Register(string(model.SettingKeyModelInfoUpdateInterval), priceUpdateInterval, true, func() {
+	// Only fetch the catalog when the small remote checksum changes.
+	Register(TaskPriceUpdate, 10*time.Minute, true, func() {
 		if err := price.UpdateLLMPrice(context.Background()); err != nil {
 			log.Warnf("failed to update price info: %v", err)
 		}

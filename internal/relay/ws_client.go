@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -58,6 +59,8 @@ func HandleWSResponse(c *gin.Context) {
 
 	history := make(wsConversationHistory)
 	var conversationState *wsConversationState
+	var body relayBody
+	defer body.release()
 
 	// Message loop
 	for {
@@ -70,7 +73,9 @@ func HandleWSResponse(c *gin.Context) {
 		default:
 		}
 
-		msgType, data, err := conn.Read(ctx)
+		// Release the previous turn before waiting for another message.
+		body.release()
+		msgType, reader, err := conn.Reader(ctx)
 		if err != nil {
 			closeStatus := websocket.CloseStatus(err)
 			if closeStatus == websocket.StatusNormalClosure || closeStatus == websocket.StatusGoingAway {
@@ -82,6 +87,26 @@ func HandleWSResponse(c *gin.Context) {
 		}
 
 		if msgType != websocket.MessageText {
+			if _, err := io.Copy(io.Discard, reader); err != nil {
+				return
+			}
+			continue
+		}
+		data, err := body.read(reader, -1)
+		if err != nil {
+			body.release()
+			switch err {
+			case errBodyTooLarge:
+				writeWSError(ctx, conn, http.StatusRequestEntityTooLarge, "request_too_large", err.Error())
+			case errBodyBudgetBusy:
+				writeWSError(ctx, conn, http.StatusServiceUnavailable, "server_busy", err.Error())
+			default:
+				return
+			}
+			// Read the remaining frame before accepting a retry on this socket.
+			if _, err := io.Copy(io.Discard, reader); err != nil {
+				return
+			}
 			continue
 		}
 

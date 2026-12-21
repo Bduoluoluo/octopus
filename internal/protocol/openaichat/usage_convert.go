@@ -16,8 +16,10 @@ func (u *Usage) ToLLMUsage() *model.Usage {
 	if u.PromptTokensDetails != nil {
 		usage.PromptTokensDetails = &model.PromptTokensDetails{
 			AudioTokens:       u.PromptTokensDetails.AudioTokens,
+			CacheWriteDetails: u.PromptTokensDetails.CacheWriteDetails,
+			ImageTokens:       u.PromptTokensDetails.ImageTokens,
 			CachedTokens:      u.PromptTokensDetails.CachedTokens,
-			WriteCachedTokens: u.PromptTokensDetails.WriteCachedTokens,
+			WriteCachedTokens: max(u.PromptTokensDetails.WriteCachedTokens, u.PromptTokensDetails.CacheWriteTokens, u.PromptTokensDetails.CacheCreationTokens),
 		}
 	}
 
@@ -42,6 +44,7 @@ func (u *Usage) ToLLMUsage() *model.Usage {
 		usage.CompletionTokensDetails = &model.CompletionTokensDetails{
 			AudioTokens:              details.AudioTokens,
 			ReasoningTokens:          reasoningTokens,
+			ImageTokens:              details.ImageTokens,
 			AcceptedPredictionTokens: details.AcceptedPredictionTokens,
 			RejectedPredictionTokens: details.RejectedPredictionTokens,
 		}
@@ -73,6 +76,8 @@ func UsageFromLLM(u *model.Usage) *Usage {
 	if u.PromptTokensDetails != nil {
 		usage.PromptTokensDetails = &PromptTokensDetails{
 			AudioTokens:       u.PromptTokensDetails.AudioTokens,
+			CacheWriteDetails: u.PromptTokensDetails.CacheWriteDetails,
+			ImageTokens:       u.PromptTokensDetails.ImageTokens,
 			CachedTokens:      u.PromptTokensDetails.CachedTokens,
 			WriteCachedTokens: u.PromptTokensDetails.WriteCachedTokens,
 		}
@@ -82,6 +87,7 @@ func UsageFromLLM(u *model.Usage) *Usage {
 		usage.CompletionTokensDetails = &CompletionTokensDetails{
 			AudioTokens:              u.CompletionTokensDetails.AudioTokens,
 			ReasoningTokens:          u.CompletionTokensDetails.ReasoningTokens,
+			ImageTokens:              u.CompletionTokensDetails.ImageTokens,
 			AcceptedPredictionTokens: u.CompletionTokensDetails.AcceptedPredictionTokens,
 			RejectedPredictionTokens: u.CompletionTokensDetails.RejectedPredictionTokens,
 		}

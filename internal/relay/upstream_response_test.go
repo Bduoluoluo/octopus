@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,10 +212,7 @@ func TestUpstreamErrorFailoverAndAccounting(t *testing.T) {
 		for _, fallback := range []bool{false, true} {
 			t.Run(fmt.Sprintf("stream=%t/partial=%t/usage=%t/convert=%t/metadata=%t/emptyFinish=%t/fallback=%t", streaming, partial, mode.usageOnly, mode.convert, mode.metadataOnly, mode.emptyFinish, fallback), func(t *testing.T) {
 				ctx := setupRelayTestDB(t)
-				if err := op.LLMCreate(dbmodel.LLMInfo{Name: "test-model", LLMPrice: dbmodel.LLMPrice{Input: 1000000, Output: 2000000}}, ctx); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = op.LLMDelete("test-model", context.Background()) })
+
 				var firstHits, secondHits atomic.Int32
 				first := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 					firstHits.Add(1)
@@ -252,12 +250,12 @@ func TestUpstreamErrorFailoverAndAccounting(t *testing.T) {
 					secondHits.Add(1)
 					if streaming {
 						writer.Header().Set("Content-Type", "text/event-stream")
-						_, _ = io.WriteString(writer, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"good\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"usage\":{\"input_tokens\":3}}}\n\n"+
+						_, _ = io.WriteString(writer, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"good\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"gpt-4o-mini\",\"content\":[],\"usage\":{\"input_tokens\":3}}}\n\n"+
 							"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"fallback-ok\"}}\n\n"+
 							"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"+"data: {\"type\":\"message_stop\"}\n\n")
 					} else {
 						writer.Header().Set("Content-Type", "application/json")
-						_, _ = io.WriteString(writer, `{"id":"good","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"fallback-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+						_, _ = io.WriteString(writer, `{"id":"good","type":"message","role":"assistant","model":"gpt-4o-mini","content":[{"type":"text","text":"fallback-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
 					}
 				}))
 				defer second.Close()
@@ -270,12 +268,12 @@ func TestUpstreamErrorFailoverAndAccounting(t *testing.T) {
 					if index == 1 && !fallback {
 						break
 					}
-					channel := &dbmodel.Channel{Name: fmt.Sprint("guard-channel-", index), Type: outbound.OutboundTypeAnthropic, Enabled: true, BaseUrls: []dbmodel.BaseUrl{{URL: server.URL + "/v1"}}, Keys: []dbmodel.ChannelKey{{Enabled: true, ChannelKey: "test-key"}}, Model: "test-model"}
+					channel := &dbmodel.Channel{Name: fmt.Sprint("guard-channel-", index), Type: outbound.OutboundTypeAnthropic, Enabled: true, BaseUrls: []dbmodel.BaseUrl{{URL: server.URL + "/v1"}}, Keys: []dbmodel.ChannelKey{{Enabled: true, ChannelKey: "test-key"}}, Model: "gpt-4o-mini"}
 					if err := op.ChannelCreate(channel, ctx); err != nil {
 						t.Fatal(err)
 					}
 					channels = append(channels, channel)
-					if err := op.GroupItemAdd(&dbmodel.GroupItem{GroupID: group.ID, ChannelID: channel.ID, ModelName: "test-model", Priority: index + 1, Weight: 1}, ctx); err != nil {
+					if err := op.GroupItemAdd(&dbmodel.GroupItem{GroupID: group.ID, ChannelID: channel.ID, ModelName: "gpt-4o-mini", Priority: index + 1, Weight: 1}, ctx); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -304,7 +302,7 @@ func TestUpstreamErrorFailoverAndAccounting(t *testing.T) {
 					if secondHits.Load() != 1 || !strings.Contains(recorder.Body.String(), "fallback-ok") || strings.Contains(recorder.Body.String(), "999") {
 						t.Fatalf("failover failed: %s", recorder.Body.String())
 					}
-					if stats.InputToken != 3 || stats.OutputToken != 2 || stats.InputCost != 3 || stats.OutputCost != 4 || stats.RequestSuccess != 1 {
+					if stats.InputToken != 3 || stats.OutputToken != 2 || math.Abs(stats.InputCost-3*0.15e-6) > 1e-14 || math.Abs(stats.OutputCost-2*0.60e-6) > 1e-14 || stats.RequestSuccess != 1 {
 						t.Fatalf("unexpected stats: %+v", stats)
 					}
 				} else if recorder.Code != expectedStatus || stats.RequestFailed != 1 || stats.InputToken != 0 || stats.InputCost != 0 || stats.RequestSuccess != 0 {
@@ -317,9 +315,9 @@ func TestUpstreamErrorFailoverAndAccounting(t *testing.T) {
 					}
 					expected := float64(0)
 					if index == 1 && fallback && !partial {
-						expected = 7
+						expected = 3*0.15e-6 + 2*0.60e-6
 					}
-					if channel.Keys[0].TotalCost != expected {
+					if math.Abs(channel.Keys[0].TotalCost-expected) > 1e-14 {
 						t.Fatalf("channel %d cost=%v want=%v", index, channel.Keys[0].TotalCost, expected)
 					}
 				}

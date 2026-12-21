@@ -1784,6 +1784,9 @@ func TestHandleResponsesCompactProxiesSuccessfulResponse(t *testing.T) {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"model":"gpt-5.5"`) || !strings.Contains(string(body), `"service_tier":"priority"`) {
+			t.Errorf("wrong compact request payload: %s", body)
+		}
 		if !strings.Contains(string(body), `"previous_response_id":"resp_123"`) {
 			http.Error(w, `{"error":"missing previous_response_id"}`, http.StatusBadRequest)
 			return
@@ -1793,14 +1796,16 @@ func TestHandleResponsesCompactProxiesSuccessfulResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
+	override := `{"service_tier":"priority"}`
 	channel := &model.Channel{
-		Name:         "relay-compact-openai",
-		Type:         outbound.OutboundTypeOpenAIResponse,
-		Enabled:      true,
-		BaseUrls:     []model.BaseUrl{{URL: server.URL + "/v1"}},
-		Model:        "compact-model",
-		CustomHeader: []model.CustomHeader{{HeaderKey: "Content-Type", HeaderValue: "text/plain"}},
-		Keys:         []model.ChannelKey{{Enabled: true, ChannelKey: "compact-key"}},
+		ParamOverride: &override,
+		Name:          "relay-compact-openai",
+		Type:          outbound.OutboundTypeOpenAIResponse,
+		Enabled:       true,
+		BaseUrls:      []model.BaseUrl{{URL: server.URL + "/v1"}},
+		Model:         "gpt-5.5",
+		CustomHeader:  []model.CustomHeader{{HeaderKey: "Content-Type", HeaderValue: "text/plain"}},
+		Keys:          []model.ChannelKey{{Enabled: true, ChannelKey: "compact-key"}},
 	}
 	if err := op.ChannelCreate(channel, ctx); err != nil {
 		t.Fatalf("ChannelCreate failed: %v", err)
@@ -1810,7 +1815,7 @@ func TestHandleResponsesCompactProxiesSuccessfulResponse(t *testing.T) {
 	if err := op.GroupCreate(group, ctx); err != nil {
 		t.Fatalf("GroupCreate failed: %v", err)
 	}
-	if err := op.GroupItemAdd(&model.GroupItem{GroupID: group.ID, ChannelID: channel.ID, ModelName: "compact-model", Priority: 1, Weight: 1}, ctx); err != nil {
+	if err := op.GroupItemAdd(&model.GroupItem{GroupID: group.ID, ChannelID: channel.ID, ModelName: "gpt-5.5", Priority: 1, Weight: 1}, ctx); err != nil {
 		t.Fatalf("GroupItemAdd failed: %v", err)
 	}
 
@@ -1840,6 +1845,9 @@ func TestHandleResponsesCompactProxiesSuccessfulResponse(t *testing.T) {
 	}
 	if len(logItems) == 0 {
 		t.Fatalf("expected compact request to be logged")
+	}
+	if logItems[0].BillingTier != "fast" || logItems[0].BillingModel != "gpt-5.5" || logItems[0].Cost <= 0 {
+		t.Fatalf("compact billing did not use outbound overrides: %+v", logItems[0])
 	}
 	if logItems[0].InputTokens != 12 || logItems[0].OutputTokens != 4 {
 		t.Fatalf("expected compact usage to be logged, got input=%d output=%d", logItems[0].InputTokens, logItems[0].OutputTokens)

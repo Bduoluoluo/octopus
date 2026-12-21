@@ -151,6 +151,16 @@ Dockerfile 要求二进制文件位于 `build/docker/linux/<架构>/octopus`。�
 - OpenAI Chat/Responses 渠道的模型测试和分组测活使用流式 `/v1/responses` 请求，发送 `hi` 和内置 Codex instructions，模型名取当前被测模型，默认单次超时 10 秒。上游需要支持 Responses 接口；其他协议渠道使用原协议。
 - 分组“检查”在故障转移模式下找到首个可用候选即停止；“完整探活”会继续测试其余候选。其他分组模式两者均逐项测试，均遵守渠道的“跳过健康检查”设置。
 
+## 自动计费和资源占用
+
+- 侧边栏可直接打开“渠道”。模型价格自动更新，旧版手工价格不再参与计费。移除“同步与定时任务”设置卡片后，后台同步仍按已有配置运行。
+- 程序启动时读取内置价表与通过校验的 `data/model-prices.cache`。启动后及每 10 分钟检查一次 [Sub2API 使用的价表](https://github.com/Wei-Shaw/model-price-repo)，校验值变化才下载新表。下载或校验失败会继续使用可用价格。
+- 流量详情显示计费模型、服务档位和长上下文标记。优先使用上游返回的用量，缺少输入用量时才估算。未匹配到价格的调用仍可转发，日志会提示未匹配，费用记为 0。费用供本地统计，上游实际扣费以其账单为准。
+- `priority` 和 `fast` 使用模型的优先价或适用倍率，缺省为 2 倍，GPT-5.5 为 2.5 倍。`ultrafast` 的倍率取决于模型及请求时间。例如 GPT-6.2 Sol 和 Astra 在 2027 年 3 月 1 日 08:00 UTC 前按 3 倍，此后按 6 倍。`flex` 使用相应价格或半价。以最终发给上游的档位为准，上游明确降档时按较低档计。上下文长度包含缓存读写，跨过模型阈值时按整次请求计算。
+- “流量”默认手动刷新，可选择实时更新。筛选或切换到后台时暂停推送。新日志默认仅保存摘要，可在“设置 → 数据管理”切换为仅失败时或全部保存正文。错误摘要仍可能包含上游片段。历史日志按原保留策略清理。
+- “内存限制”默认允许 HTTP Responses 续接缓存约 32 MiB，最多保留 30 分钟，路由有更短期限时使用较短值。按最近使用情况淘汰，设为 0 会关闭本地续接缓存。超时、淘汰或关闭后，若原会话的上游连接也不可用，续接可能返回 409。此时需要重新发起会话。
+- 并发请求体预算默认为 128 MiB，限制正在转发的原始请求体总量。单个 HTTP 请求超限返回 413，临时占满返回 503 并提示重试。设为 0 可关闭限制。进程总内存还包括协议转换、连接和数据库缓存。
+
 ## 许可证
 
-详见 [LICENSE](LICENSE)。基于 [xuanli27/octopus](https://github.com/xuanli27/octopus)，API 适配代码源于 [looplj/axonhub](https://github.com/looplj/axonhub)，模型价格数据来自 [models.dev](https://github.com/sst/models.dev)。
+详见 [LICENSE](LICENSE)。基于 [xuanli27/octopus](https://github.com/xuanli27/octopus)，API 适配代码源于 [looplj/axonhub](https://github.com/looplj/axonhub)，计费规则参考 [Sub2API](https://github.com/Wei-Shaw/sub2api/blob/v0.2.31/backend/internal/service/billing_service.go)，部分旧模型的备用价格来自 [models.dev](https://github.com/sst/models.dev)。

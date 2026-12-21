@@ -47,56 +47,78 @@ func JSONFieldNames(value any) map[string]bool {
 // RewriteRequestModel changes only top-level model values. Keep field order,
 // whitespace, nested model names and large numbers intact for prompt caching.
 func RewriteRequestModel(body []byte, modelName string) ([]byte, error) {
-	if !json.Valid(body) {
-		return nil, ErrInvalidRequest
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	start, err := decoder.Token()
-	if err != nil || start != json.Delim('{') {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(body) {
 		return nil, ErrInvalidRequest
 	}
 	replacement, err := json.Marshal(strings.TrimSpace(modelName))
 	if err != nil {
 		return nil, err
 	}
+	// The body is already valid JSON. Locate field boundaries without
+	// decoding an entire messages/input array into a second buffer.
 	var output []byte
-	last := 0
+	last, depth := 0, 0
 	found := false
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		if key != "model" {
-			continue
-		}
-		found = true
-		end := int(decoder.InputOffset())
-		if !bytes.Equal(value, replacement) {
-			if output == nil {
-				output = make([]byte, 0, len(body)+len(replacement))
+	valueStart := -1
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '"':
+			start := i
+			i++
+			for body[i] != '"' {
+				if body[i] == '\\' {
+					i++
+				}
+				i++
 			}
-			output = append(output, body[last:end-len(value)]...)
-			output = append(output, replacement...)
-			last = end
-		}
-		// Most requests specify model first. Only continue scanning if a
-		// second top-level key (possibly escaped) could override the first.
-		if !bytes.Contains(body[end:], []byte(`"model"`)) && !bytes.Contains(body[end:], []byte(`\u`)) {
-			break
+			if depth != 1 || valueStart >= 0 {
+				continue
+			}
+			key := body[start : i+1]
+			if !bytes.Equal(key, []byte(`"model"`)) {
+				if !bytes.Contains(key, []byte(`\u`)) {
+					continue
+				}
+				var decoded string
+				if json.Unmarshal(key, &decoded) != nil || decoded != "model" {
+					continue
+				}
+			}
+			rest := bytes.TrimLeft(body[i+1:], " \t\r\n")
+			if len(rest) > 0 && rest[0] == ':' {
+				valueStart = len(body) - len(bytes.TrimLeft(rest[1:], " \t\r\n"))
+				found = true
+			}
+		case '[', '{':
+			depth++
+		case ']', '}', ',':
+			if depth == 1 && valueStart >= 0 {
+				end := valueStart + len(bytes.TrimRight(body[valueStart:i], " \t\r\n"))
+				if !bytes.Equal(body[valueStart:end], replacement) {
+					if output == nil {
+						output = make([]byte, 0, len(body)+len(replacement))
+					}
+					output = append(output, body[last:valueStart]...)
+					output = append(output, replacement...)
+					last = end
+				}
+				valueStart = -1
+			}
+			if body[i] != ',' {
+				depth--
+			}
 		}
 	}
 	if !found {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(body, &fields); err != nil {
-			return nil, err
+		end := len(bytes.TrimRight(body, " \t\r\n")) - 1
+		output = append(output, body[:end]...)
+		if len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) != 0 {
+			output = append(output, ',')
 		}
-		fields["model"] = replacement
-		return json.Marshal(fields)
+		output = append(output, `"model":`...)
+		output = append(output, replacement...)
+		last = end
 	}
 	if output == nil {
 		return body, nil

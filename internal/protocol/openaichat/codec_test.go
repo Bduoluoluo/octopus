@@ -171,3 +171,59 @@ func TestChatStreamSupplementalFieldsAndArrayContent(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayChatTextDeltaMatchesFullCodec(t *testing.T) {
+	const text = `{"id":"r","model":"actual","object":"chat.completion.chunk","created":123,"system_fingerprint":"fp","service_tier":"priority","choices":[{"index":0,"delta":{"content":"hello 世界"},"logprobs":null,"finish_reason":null}],"usage":null}`
+	ctx := t.Context()
+	frame := model.StreamFrame{Data: []byte(text)}
+	var directDecoder, normalDecoder StreamDecoder
+	var directEncoder, normalEncoder StreamEncoder
+	got, observed, ok := directDecoder.RelayTextDelta(ctx, frame, &directEncoder, "public")
+	if !ok || observed != "actual" {
+		t.Fatal("plain text was not handled")
+	}
+	events, err := normalDecoder.Push(ctx, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := normalEncoder.Push(ctx, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(string(data), "data: ")), &obj); err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+	expected := decode(want)
+	expected["model"] = "public"
+	if !reflect.DeepEqual(decode(got), expected) {
+		t.Fatalf("wire difference: %s vs %s", got, want)
+	}
+	direct, normal := directEncoder.Response(), normalEncoder.Response()
+	if direct.Model != "actual" || direct.ServiceTier != "priority" || direct.SystemFingerprint != "fp" ||
+		direct.Created != normal.Created || len(direct.Choices) != 1 || direct.Choices[0].Message.Content.Content == nil ||
+		*direct.Choices[0].Message.Content.Content != *normal.Choices[0].Message.Content.Content {
+		t.Fatalf("aggregation mismatch: %+v vs %+v", direct, normal)
+	}
+	if _, err := directDecoder.End(ctx); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal("unfinished text must not count as a completed choice")
+	}
+	for _, extra := range []string{
+		`"error":{"message":"denied"}`,
+		`"vendor_state":false`,
+		`"usage":{"prompt_tokens":3}`,
+		`"type":"error"`,
+	} {
+		frame.Data = []byte(strings.Replace(text, `"usage":null`, extra, 1))
+		if _, _, ok := directDecoder.RelayTextDelta(ctx, frame, &directEncoder, "public"); ok {
+			t.Fatalf("expected full codec for %s", extra)
+		}
+	}
+	frame.Data = []byte(strings.Replace(text, `"content"`, `"tool_calls":[],"content"`, 1))
+	if _, _, ok := directDecoder.RelayTextDelta(ctx, frame, &directEncoder, "public"); ok {
+		t.Fatal("tool calls must use complete codec")
+	}
+}

@@ -19,11 +19,12 @@ import (
 )
 
 type wsPassthroughStats struct {
-	ResponseID string
-	Model      string
-	Usage      *transformerModel.Usage
-	RawOutput  json.RawMessage
-	Error      *wsUpstreamEventError
+	ServiceTier string
+	ResponseID  string
+	Model       string
+	Usage       *transformerModel.Usage
+	RawOutput   json.RawMessage
+	Error       *wsUpstreamEventError
 }
 
 type wsUpstreamEventError struct {
@@ -284,28 +285,30 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 		return false
 	}
 	var event struct {
-		Type   string          `json:"type"`
-		ID     string          `json:"id"`
-		Model  string          `json:"model"`
-		Status json.RawMessage `json:"status"`
-		Error  *struct {
+		Type        string          `json:"type"`
+		ID          string          `json:"id"`
+		Model       string          `json:"model"`
+		ServiceTier string          `json:"service_tier"`
+		Status      json.RawMessage `json:"status"`
+		Error       *struct {
 			Code    any    `json:"code"`
 			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
 		Response *struct {
-			ID     string               `json:"id"`
-			Model  string               `json:"model"`
-			Status string               `json:"status"`
-			Output json.RawMessage      `json:"output"`
-			Usage  *responsesUsageEvent `json:"usage"`
-			Error  *struct {
+			ID          string                         `json:"id"`
+			Model       string                         `json:"model"`
+			ServiceTier string                         `json:"service_tier"`
+			Status      string                         `json:"status"`
+			Output      json.RawMessage                `json:"output"`
+			Usage       *openaiOutbound.ResponsesUsage `json:"usage"`
+			Error       *struct {
 				Code    any    `json:"code"`
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
 		} `json:"response"`
-		Usage *responsesUsageEvent `json:"usage"`
+		Usage *openaiOutbound.ResponsesUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return false
@@ -317,11 +320,14 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 	if event.ID != "" {
 		stats.ResponseID = event.ID
 	}
+	if event.ServiceTier != "" {
+		stats.ServiceTier = event.ServiceTier
+	}
 	if event.Model != "" {
 		stats.Model = event.Model
 	}
 	if event.Usage != nil {
-		stats.Usage = event.Usage.toInternal()
+		stats.Usage = event.Usage.ToLLMUsage()
 	}
 	if event.Error != nil && (event.Error.Message != "" || event.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Error.Code) != "") {
 		stats.Error = &wsUpstreamEventError{Status: status, Code: normalizeWSUpstreamErrorCode(event.Error.Code), Type: event.Error.Type, Message: event.Error.Message}
@@ -330,6 +336,9 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 		if event.Response.ID != "" {
 			stats.ResponseID = event.Response.ID
 		}
+		if event.Response.ServiceTier != "" {
+			stats.ServiceTier = event.Response.ServiceTier
+		}
 		if event.Response.Model != "" {
 			stats.Model = event.Response.Model
 		}
@@ -337,7 +346,7 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 			stats.RawOutput = event.Response.Output
 		}
 		if event.Response.Usage != nil {
-			stats.Usage = event.Response.Usage.toInternal()
+			stats.Usage = event.Response.Usage.ToLLMUsage()
 		}
 		if event.Response.Error != nil && (event.Response.Error.Message != "" || event.Response.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Response.Error.Code) != "") {
 			if status == 0 {
@@ -369,32 +378,6 @@ func normalizeWSUpstreamErrorCode(code any) string {
 	}
 }
 
-type responsesUsageEvent struct {
-	InputTokens       int64 `json:"input_tokens"`
-	InputTokenDetails struct {
-		CachedTokens int64 `json:"cached_tokens"`
-	} `json:"input_tokens_details"`
-	OutputTokens       int64 `json:"output_tokens"`
-	OutputTokenDetails struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"output_tokens_details"`
-	TotalTokens int64 `json:"total_tokens"`
-}
-
-func (u *responsesUsageEvent) toInternal() *transformerModel.Usage {
-	if u == nil {
-		return nil
-	}
-	usage := &transformerModel.Usage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: u.TotalTokens}
-	if u.InputTokenDetails.CachedTokens > 0 {
-		usage.PromptTokensDetails = &transformerModel.PromptTokensDetails{CachedTokens: u.InputTokenDetails.CachedTokens}
-	}
-	if u.OutputTokenDetails.ReasoningTokens > 0 {
-		usage.CompletionTokensDetails = &transformerModel.CompletionTokensDetails{ReasoningTokens: u.OutputTokenDetails.ReasoningTokens}
-	}
-	return usage
-}
-
 func (ra *relayAttempt) applyWSPassthroughStats(stats *wsPassthroughStats) {
 	if ra == nil || ra.metrics == nil || stats == nil {
 		return
@@ -410,6 +393,7 @@ func (ra *relayAttempt) applyWSPassthroughStats(stats *wsPassthroughStats) {
 		Model:                   modelName,
 		Usage:                   stats.Usage,
 		RawResponsesOutputItems: stats.RawOutput,
+		ServiceTier:             stats.ServiceTier,
 	}
 	ra.metrics.SetInternalResponse(resp, modelName)
 }

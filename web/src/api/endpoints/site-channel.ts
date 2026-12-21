@@ -445,9 +445,10 @@ function invalidateSiteChannelAndRelated(queryClient: ReturnType<typeof useQuery
     queryClient.invalidateQueries({ queryKey: ['public-models', 'pending'] });
 }
 
-export function useSiteChannelList(options: { includeHistory?: boolean } = {}) {
+export function useSiteChannelList(options: { includeHistory?: boolean; enabled?: boolean } = {}) {
     const includeHistory = options.includeHistory ?? true;
     return useQuery({
+        enabled: options.enabled ?? true,
         queryKey: ['site-channel', 'list', { includeHistory }],
         queryFn: async () => apiClient.get<SiteChannelCardServer[]>(`/api/v1/site-channel/list?include_history=${includeHistory}`),
         select: (cards) => cards.map(normalizeSiteChannelCard),

@@ -933,6 +933,12 @@ func convertToolChoiceToResponses(tc *model.ToolChoice) *ResponsesToolChoice {
 }
 
 func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalLLMResponse {
+	return buildResponsesResult(resp, true)
+}
+
+// A terminal stream event already owns its native items. Its snapshot needs
+// only the assistant message, without another round trip through JSON.
+func buildResponsesResult(resp *ResponsesResponse, keepNative bool) *model.InternalLLMResponse {
 	if resp == nil {
 		return &model.InternalLLMResponse{
 			Object: "chat.completion",
@@ -950,7 +956,7 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 	if resp.IncompleteDetails != nil {
 		result.IncompleteDetails, _ = json.Marshal(resp.IncompleteDetails)
 	}
-	if len(resp.Output) > 0 {
+	if keepNative && len(resp.Output) > 0 {
 		if rawOutput, err := json.Marshal(resp.Output); err == nil {
 			result.RawResponsesOutputItems = rawOutput
 		}
@@ -1066,8 +1072,11 @@ func convertToLLMResponseFromResponses(resp *ResponsesResponse) *model.InternalL
 	}
 
 	result.Choices = []model.Choice{choice}
-	result.Usage = convertResponsesUsage(resp.Usage)
-	enrichResponseItems(result, resp)
+	result.Usage = resp.Usage.ToLLMUsage()
+	if resp.ServiceTier != nil {
+		result.ServiceTier = *resp.ServiceTier
+	}
+	enrichResponseItems(result, resp, keepNative)
 
 	return result
 }
@@ -1324,33 +1333,6 @@ func normalizeResponsesFinishReason(status *string, errDetail *ResponsesError) (
 	default:
 		return nil, respErr
 	}
-}
-
-func convertResponsesUsage(usage *ResponsesUsage) *model.Usage {
-	if usage == nil {
-		return nil
-	}
-
-	result := &model.Usage{
-		PromptTokens:     usage.InputTokens,
-		CompletionTokens: usage.OutputTokens,
-		TotalTokens:      usage.TotalTokens,
-	}
-
-	if usage.InputTokenDetails.CachedTokens > 0 || usage.InputTokenDetails.CacheWriteTokens > 0 {
-		result.PromptTokensDetails = &model.PromptTokensDetails{
-			CachedTokens:      usage.InputTokenDetails.CachedTokens,
-			WriteCachedTokens: usage.InputTokenDetails.CacheWriteTokens,
-		}
-	}
-
-	if usage.OutputTokenDetails.ReasoningTokens > 0 {
-		result.CompletionTokensDetails = &model.CompletionTokensDetails{
-			ReasoningTokens: usage.OutputTokenDetails.ReasoningTokens,
-		}
-	}
-
-	return result
 }
 
 // CanPassthrough implements model.PassthroughCapable.
