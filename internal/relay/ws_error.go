@@ -2,11 +2,13 @@ package relay
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 
+	"github.com/xuanli27/octopus/internal/relay/balancer"
 	"github.com/xuanli27/octopus/internal/relay/stream"
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
 	"github.com/xuanli27/octopus/internal/utils/log"
@@ -17,6 +19,16 @@ type wsPublicError struct {
 	Code              string
 	Message           string
 	ResetConversation bool
+}
+
+func (ra *relayAttempt) wsEventFailure(event *wsUpstreamEventError) (int, error) {
+	ra.metrics.UpstreamFailed = true
+	if requiresUpstreamWSContinuation(ra.internalRequest) && needsConversationRestart(relayErrorMessage(event)) {
+		balancer.DeleteSticky(ra.apiKeyID, ra.requestModel)
+		return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation")
+	}
+	detail := transformerModel.ErrorDetail{Message: event.Message, Code: event.Code, Type: event.Type}
+	return newUpstreamResponseError(detail, event.Status).StatusCode, event
 }
 
 func classifyWSPublicError(err error, statusCode int) (wsPublicError, bool) {

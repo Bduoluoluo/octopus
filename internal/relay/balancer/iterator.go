@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"fmt"
+	"iter"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ type Iterator struct {
 	stickySource stickySource
 	mode         model.GroupMode
 	modelName    string // 请求模型名（用于熔断检查）
+	retryKeys    map[int]map[int]bool
+	nextRound    map[int]map[int]bool
 
 	// 内嵌追踪
 	attempts []model.ChannelAttempt
@@ -78,12 +81,35 @@ func (it *Iterator) prefer(entry *SessionEntry, source stickySource) {
 // Next 移动到下一个候选，返回 false 表示遍历完成
 func (it *Iterator) Next() bool {
 	it.index++
-	return it.index < len(it.candidates)
+	for it.index < len(it.candidates) {
+		if it.retryKeys == nil || len(it.retryKeys[it.index]) > 0 {
+			return true
+		}
+		channelID := it.Item().ChannelID
+		it.Skip(channelID, 0, fmt.Sprintf("channel_%d", channelID), "not eligible for retry")
+		it.index++
+	}
+	return false
 }
 
-// Reset starts another pass over the same ordered candidate list.
-func (it *Iterator) Reset() {
+func (it *Iterator) ScheduleKeyRetry(keyID int) {
+	if it.nextRound == nil {
+		it.nextRound = make(map[int]map[int]bool)
+	}
+	if it.nextRound[it.index] == nil {
+		it.nextRound[it.index] = make(map[int]bool)
+	}
+	it.nextRound[it.index][keyID] = true
+}
+
+func (it *Iterator) StartRetryRound() bool {
+	if len(it.nextRound) == 0 {
+		return false
+	}
+	it.retryKeys = it.nextRound
+	it.nextRound = nil
 	it.index = -1
+	return true
 }
 
 // Item 返回当前候选的 GroupItem
@@ -119,7 +145,7 @@ func (it *Iterator) Mode() model.GroupMode {
 }
 
 // currentReason builds a human-readable selection reason for the current candidate.
-func (it *Iterator) currentReason() string {
+func (it *Iterator) currentReason(channelKeyID int) string {
 	if it.index < 0 || it.index >= len(it.candidates) {
 		return ""
 	}
@@ -149,7 +175,9 @@ func (it *Iterator) currentReason() string {
 		default:
 			parts = append(parts, "sticky=true")
 		}
-		if it.stickyKeyID > 0 {
+		if it.stickyKeyID > 0 && channelKeyID > 0 && channelKeyID != it.stickyKeyID {
+			parts = append(parts, fmt.Sprintf("fallback_key=%d", channelKeyID))
+		} else if it.stickyKeyID > 0 {
 			parts = append(parts, fmt.Sprintf("sticky_key=%d", it.stickyKeyID))
 		}
 	}
@@ -180,7 +208,7 @@ func (it *Iterator) baseAttempt(channelID, channelKeyID int, channelName string)
 		ModelName:    it.candidates[it.index].ModelName,
 		AttemptNum:   it.count,
 		Sticky:       it.IsSticky(),
-		Reason:       it.currentReason(),
+		Reason:       it.currentReason(channelKeyID),
 	}
 }
 
@@ -193,25 +221,24 @@ func (it *Iterator) Skip(channelID, channelKeyID int, channelName, msg string) {
 	it.attempts = append(it.attempts, attempt)
 }
 
-// SelectChannelKey tries the sticky key first, then the remaining enabled
-// keys in their usual order. Allocate the exclusion set only on a trip.
-func (it *Iterator) SelectChannelKey(channel *model.Channel) model.ChannelKey {
-	opts := model.ChannelKeySelectOptions{PreferredKeyID: it.StickyKeyID()}
-	for {
-		key := channel.GetChannelKey(opts)
-		if key.ChannelKey == "" {
-			if len(opts.ExcludeKeyIDs) == 0 {
-				it.Skip(channel.ID, 0, channel.Name, "no available key")
+func (it *Iterator) ChannelKeys(channel *model.Channel) iter.Seq2[model.ChannelKey, int] {
+	return func(yield func(model.ChannelKey, int) bool) {
+		keys := channel.OrderedKeys(model.ChannelKeySelectOptions{
+			PreferredKeyID: it.StickyKeyID(),
+			AllowedKeyIDs:  it.retryKeys[it.index],
+		})
+		if len(keys) == 0 {
+			it.Skip(channel.ID, 0, channel.Name, "no available key")
+			return
+		}
+		for index, key := range keys {
+			if it.SkipCircuitBreak(channel.ID, key.ID, channel.Name) {
+				continue
 			}
-			return key
+			if !yield(key, len(keys)-index-1) {
+				return
+			}
 		}
-		if !it.SkipCircuitBreak(channel.ID, key.ID, channel.Name) {
-			return key
-		}
-		if opts.ExcludeKeyIDs == nil {
-			opts.ExcludeKeyIDs = make(map[int]struct{})
-		}
-		opts.ExcludeKeyIDs[key.ID] = struct{}{}
 	}
 }
 

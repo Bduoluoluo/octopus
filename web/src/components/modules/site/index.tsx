@@ -115,7 +115,6 @@ import {
   Trash2,
   TriangleAlert,
   Upload,
-  Waypoints,
   X,
 } from "lucide-react";
 
@@ -681,7 +680,6 @@ export function Site() {
   const resetSiteHandlers = useSiteUIStore((state) => state.resetHandlers);
   const pendingJump = useJumpStore((state) => state.pending);
   const clearPendingJump = useJumpStore((state) => state.clearPending);
-  const requestJump = useJumpStore((state) => state.requestJump);
 
   const pendingSiteJump =
     pendingJump && isSiteJumpTarget(pendingJump.target)
@@ -1270,14 +1268,6 @@ export function Site() {
     setTagFilters([]);
   }
 
-  function jumpToSiteChannel(siteId: number) {
-    requestJump({ kind: "site-channel-card", siteId });
-  }
-
-  function jumpToSiteChannelAccount(siteId: number, accountId: number) {
-    requestJump({ kind: "site-channel-account", siteId, accountId });
-  }
-
   function toggleSiteExpanded(siteId: number, forceExpanded: boolean) {
     if (forceExpanded) return;
     setExpandedSiteIds((current) => {
@@ -1569,14 +1559,6 @@ export function Site() {
                     className="w-52 rounded-2xl border border-border/60 bg-card p-2"
                   >
                     <div className="grid gap-1">
-                      <button
-                        type="button"
-                        className={MENU_BUTTON_CLASS}
-                        onClick={() => jumpToSiteChannel(site.id)}
-                      >
-                        <Waypoints className="size-4" />
-                        <span>查看站点渠道</span>
-                      </button>
                       {site.accounts.length > 0 ? (
                         <button
                           type="button"
@@ -1823,16 +1805,6 @@ export function Site() {
                                         className="w-44 rounded-2xl border border-border/60 bg-card p-2"
                                       >
                                         <div className="grid gap-1">
-                                          <button
-                                            type="button"
-                                            className={MENU_BUTTON_CLASS}
-                                            onClick={() =>
-                                              jumpToSiteChannelAccount(site.id, account.id)
-                                            }
-                                          >
-                                            <Waypoints className="size-4" />
-                                            <span>查看站点渠道</span>
-                                          </button>
                                           <button
                                             type="button"
                                             className={cn(
@@ -2180,10 +2152,6 @@ export function Site() {
         open={syncResultOpen}
         context={lastSyncResult}
         onClose={() => setSyncResultOpen(false)}
-        onGoFixKeys={(ctx) => {
-          setSyncResultOpen(false);
-          jumpToSiteChannelAccount(ctx.siteId, ctx.accountId);
-        }}
         onGoRoutes={() => {
           setSyncResultOpen(false);
           setActiveItem('group');

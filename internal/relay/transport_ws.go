@@ -87,7 +87,7 @@ func (r *wsUpstreamReader) ReadEvent(ctx context.Context) ([]byte, error) {
 				errMsg = event.Response.Error.Message
 				errCode = event.Response.Error.Code
 			}
-			return nil, fmt.Errorf("%s (code=%s, status=%d)", errMsg, errCode, r.statusCode)
+			return nil, &wsUpstreamEventError{Message: errMsg, Code: errCode, Status: r.statusCode}
 		}
 	}
 

@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -343,24 +344,9 @@ func bestEffortWarmupUpstreamWS(
 			continue
 		}
 
-		selectOpts := dbmodel.ChannelKeySelectOptions{
-			ExcludeKeyIDs:  make(map[int]struct{}),
-			PreferredKeyID: iter.StickyKeyID(),
-		}
-
-		for {
-			usedKey := channel.GetChannelKey(selectOpts)
-			if usedKey.ChannelKey == "" {
-				break
-			}
-			if iter.SkipCircuitBreak(channel.ID, usedKey.ID, channel.Name) {
-				selectOpts.ExcludeKeyIDs[usedKey.ID] = struct{}{}
-				continue
-			}
-
+		for usedKey := range iter.ChannelKeys(channel) {
 			if err := warmupUpstreamWSConnection(ctx, channel, usedKey); err != nil {
 				lastErr = err
-				selectOpts.ExcludeKeyIDs[usedKey.ID] = struct{}{}
 				continue
 			}
 
@@ -464,15 +450,14 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 
 	var lastErr error
 	var lastResult attemptResult
-	retryChannels := make(map[int]bool)
 	maxChannelAttempts := req.iter.Len()
 	if replayExact && maxChannelAttempts > 3 {
 		maxChannelAttempts = 3
 	}
 
 	for round := 0; round < maxRounds; round++ {
-		if round > 0 {
-			req.iter.Reset()
+		if round > 0 && !req.iter.StartRetryRound() {
+			break
 		}
 		for req.iter.Next() {
 			if req.iter.Index() >= maxChannelAttempts {
@@ -493,11 +478,6 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 			}
 
 			item := req.iter.Item()
-			if round > 0 && !retryChannels[item.ChannelID] {
-				req.iter.Skip(item.ChannelID, 0, fmt.Sprintf("channel_%d", item.ChannelID), "not eligible for retry")
-				continue
-			}
-
 			channel, err := op.ChannelGet(item.ChannelID, ctx)
 			if err != nil {
 				req.iter.Skip(item.ChannelID, 0, fmt.Sprintf("channel_%d", item.ChannelID), fmt.Sprintf("channel not found: %v", err))
@@ -509,8 +489,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				continue
 			}
 
-			outAdapter := outbound.Get(channel.Type)
-			if outAdapter == nil {
+			if !outbound.IsSupported(channel.Type) {
 				req.iter.Skip(channel.ID, 0, channel.Name, fmt.Sprintf("unsupported channel type: %d", channel.Type))
 				continue
 			}
@@ -522,32 +501,12 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 
 			req.internalRequest.Model = item.ModelName
 
-			usedKey := req.iter.SelectChannelKey(channel)
-			if usedKey.ChannelKey == "" {
-				continue
-			}
-
 			log.Debugf("ws request model %s, forwarding to channel: %s model: %s (attempt %d/%d)",
 				req.requestModel, channel.Name, item.ModelName, req.iter.Index()+1, req.iter.Len())
 
-			ra := &relayAttempt{
-				relayRequest:         req,
-				outAdapter:           outAdapter,
-				channel:              channel,
-				usedKey:              usedKey,
-				firstTokenTimeOutSec: group.FirstTokenTimeOut,
-			}
-			result := ra.attempt()
-			if round+1 < maxRounds {
-				retryChannels[channel.ID] = result.channelFailed() && isRetryableStatus(result.StatusCode)
-			}
-
-			if result.channelFailed() {
-				failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
-				if replayExact && result.StatusCode == http.StatusServiceUnavailable && isNoAvailableAccountError(relayErrorMessage(result.Err)) {
-					failureKind = balancer.FailureHard
-				}
-				balancer.RecordFailure(channel.ID, usedKey.ID, req.internalRequest.Model, failureKind)
+			usedKey, result := req.attemptChannel(channel, group, round+1 < maxRounds)
+			if usedKey.ChannelKey == "" {
+				continue
 			}
 
 			if result.Success {
@@ -585,6 +544,15 @@ func finalizeWSRelay(ctx context.Context, conn *websocket.Conn, req *relayReques
 
 	req.metrics.SaveWithChannelStats(ctx, false, result.Err, req.iter.Attempts(), false)
 	if result.Canceled || result.Written {
+		return result
+	}
+	var upstreamErr *wsUpstreamEventError
+	if !result.ResetConversation && errors.As(result.Err, &upstreamErr) && len(upstreamErr.frame) > 0 {
+		if err := writeWSPassthroughDownstream(ctx, req.streamWriter, upstreamErr.frame); err != nil {
+			log.Debugf("failed to forward final WebSocket error: %v", err)
+		} else {
+			result.Written = true
+		}
 		return result
 	}
 	if result.PublicError != nil {

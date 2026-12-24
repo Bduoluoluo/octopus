@@ -232,32 +232,10 @@ export function ProxyPoolDialog() {
     }
 
     function jumpToReference(reference: ProxyConfigurationReference) {
+        if (reference.type !== 'channel' || !reference.channel_id) return;
         setReferencesProxy(null);
         setOpen(false);
-        switch (reference.type) {
-            case 'site':
-                if (reference.site_id) requestJump({ kind: 'site-card', siteId: reference.site_id });
-                return;
-            case 'site_account':
-                if (reference.site_id && reference.site_account_id) {
-                    requestJump({ kind: 'site-account', siteId: reference.site_id, accountId: reference.site_account_id });
-                }
-                return;
-            case 'managed_channel':
-                if (reference.site_id) {
-                    requestJump(
-                        reference.site_account_id
-                            ? { kind: 'site-channel-account', siteId: reference.site_id, accountId: reference.site_account_id }
-                            : { kind: 'site-channel-card', siteId: reference.site_id },
-                    );
-                }
-                return;
-            case 'channel':
-                if (reference.channel_id) requestJump({ kind: 'channel-card', channelId: reference.channel_id });
-                return;
-            default:
-                return;
-        }
+        requestJump({ kind: 'channel-card', channelId: reference.channel_id });
     }
 
     function submitForm(event: FormEvent<HTMLFormElement>) {
@@ -505,9 +483,11 @@ export function ProxyPoolDialog() {
                                                 <div className="mt-1 truncate text-xs text-muted-foreground">{referenceLocation(node.reference, t)}</div>
                                             </div>
                                         </div>
-                                        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-xl" onClick={() => jumpToReference(node.reference)} title={t('jumpToReference')}>
-                                            <ExternalLink className="size-4" />
-                                        </Button>
+                                        {node.reference.type === 'channel' && node.reference.channel_id ? (
+                                            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-xl" onClick={() => jumpToReference(node.reference)} title={t('jumpToReference')}>
+                                                <ExternalLink className="size-4" />
+                                            </Button>
+                                        ) : null}
                                     </div>
                                     {expanded && node.children.length > 0 ? (
                                         <div className="mt-3 space-y-2 border-l border-dashed border-border/80 pl-6">
@@ -520,9 +500,6 @@ export function ProxyPoolDialog() {
                                                         </div>
                                                         <div className="mt-1 truncate text-[11px] text-muted-foreground">{referenceLocation(child, t)}</div>
                                                     </div>
-                                                    <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-xl" onClick={() => jumpToReference(child)} title={t('jumpToReference')}>
-                                                        <ExternalLink className="size-4" />
-                                                    </Button>
                                                 </div>
                                             ))}
                                         </div>

@@ -380,6 +380,7 @@ function RetryBadgeWithTooltip({ channelName, brandColor, attempts }: RetryBadge
                                 <div className="flex min-w-0 flex-col flex-1">
                                     <span className="truncate text-xs font-semibold text-foreground">
                                         {attempt.channel_name}
+                                        {attempt.channel_key_id ? ` · Key #${attempt.channel_key_id}` : ''}
                                     </span>
                                     <span className="text-[10px] text-muted-foreground">
                                         {attempt.model_name} • {formatDuration(attempt.totalDuration)}
@@ -615,6 +616,7 @@ function buildLogDiagnosticReport(log: RelayLog): string {
         attempts.forEach((a, i) => {
             lines.push(
                 `  ${i + 1}. #${a.attempt_num} ${a.status} ${a.channel_name}/${a.model_name} ${a.duration}ms` +
+                (a.channel_key_id ? ` key_id=${a.channel_key_id}` : '') +
                 (a.sticky ? ' sticky' : '') +
                 (a.reason ? ` | reason=${a.reason}` : '') +
                 (a.msg ? ` | msg=${a.msg}` : ''),
@@ -1047,6 +1049,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                                                                                         <div className="flex items-center gap-2">
                                                                                             <span className="font-semibold text-foreground">
                                                                                                 {attempt.channel_name}
+                                                                                                {attempt.channel_key_id ? ` · Key #${attempt.channel_key_id}` : ''}
                                                                                             </span>
                                                                                             <span className="text-muted-foreground truncate">
                                                                                                 ({attempt.model_name})

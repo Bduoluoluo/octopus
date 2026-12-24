@@ -64,10 +64,12 @@ func nextWSConnID() string {
 	return fmt.Sprintf("wsconn_%d_%d", time.Now().UnixNano(), id)
 }
 
-// wsChannelHealth tracks transient WS failures per channel for exponential backoff.
-// Unlike the "unsupported" mechanism (for definitive 404/405/426/501), this handles
-// unstable connections, timeouts, and other transient failures.
-type wsChannelHealth struct {
+type wsHealthKey struct {
+	channelID int
+	keyID     int
+}
+
+type wsKeyHealth struct {
 	consecutiveFailures int
 	lastFailure         time.Time
 	skipUntil           time.Time
@@ -84,8 +86,7 @@ type wsPool struct {
 	unsupported   map[int]time.Time
 	unsupportedMu sync.RWMutex
 
-	// Track transient WS failures per channel for exponential backoff
-	health   map[int]*wsChannelHealth
+	health   map[wsHealthKey]*wsKeyHealth
 	healthMu sync.RWMutex
 
 	stopCh chan struct{}
@@ -97,7 +98,7 @@ func newWSPool() *wsPool {
 		conns:       make(map[wsPoolKey]*wsPoolEntry),
 		inFlight:    make(map[wsPoolKey]int),
 		unsupported: make(map[int]time.Time),
-		health:      make(map[int]*wsChannelHealth),
+		health:      make(map[wsHealthKey]*wsKeyHealth),
 		stopCh:      make(chan struct{}),
 	}
 	go p.cleanupLoop()
@@ -330,42 +331,42 @@ func (p *wsPool) MarkUnsupported(channelID int) {
 	p.unsupported[channelID] = time.Now()
 }
 
-// ShouldSkipWS returns true if the channel is in a health backoff period
-// due to recent consecutive WS failures (transient errors, not definitive unsupported).
-func (p *wsPool) ShouldSkipWS(channelID int) bool {
+// ShouldSkipWS checks the temporary backoff for a single channel key.
+func (p *wsPool) ShouldSkipWS(channelID, keyID int) bool {
 	p.healthMu.RLock()
 	defer p.healthMu.RUnlock()
 
-	h, ok := p.health[channelID]
+	h, ok := p.health[wsHealthKey{channelID, keyID}]
 	if !ok {
 		return false
 	}
 	return time.Now().Before(h.skipUntil)
 }
 
-// RecordWSFailure increments the consecutive failure count for a channel
+// RecordWSFailure increments the consecutive failure count for a channel key
 // and sets an exponential backoff period during which WS attempts are skipped.
-func (p *wsPool) RecordWSFailure(channelID int) {
+func (p *wsPool) RecordWSFailure(channelID, keyID int) {
 	p.healthMu.Lock()
 	defer p.healthMu.Unlock()
 
-	h, ok := p.health[channelID]
+	key := wsHealthKey{channelID, keyID}
+	h, ok := p.health[key]
 	if !ok {
-		h = &wsChannelHealth{}
-		p.health[channelID] = h
+		h = &wsKeyHealth{}
+		p.health[key] = h
 	}
 	h.consecutiveFailures++
 	now := time.Now()
 	h.lastFailure = now
 	h.skipUntil = now.Add(wsFailureBackoff(h.consecutiveFailures))
-	log.Debugf("ws health: channel %d failure #%d, backoff until %v", channelID, h.consecutiveFailures, h.skipUntil.Format(time.TimeOnly))
+	log.Debugf("ws health: channel %d key %d failure #%d, backoff until %v", channelID, keyID, h.consecutiveFailures, h.skipUntil.Format(time.TimeOnly))
 }
 
-// RecordWSSuccess resets the failure counter for a channel after a successful WS stream.
-func (p *wsPool) RecordWSSuccess(channelID int) {
+// RecordWSSuccess resets the failure counter for the successful channel key.
+func (p *wsPool) RecordWSSuccess(channelID, keyID int) {
 	p.healthMu.Lock()
 	defer p.healthMu.Unlock()
-	delete(p.health, channelID)
+	delete(p.health, wsHealthKey{channelID, keyID})
 }
 
 // wsFailureBackoff returns the backoff duration based on consecutive failure count.
@@ -741,8 +742,8 @@ func TryUpstreamWSWithPreference(ctx context.Context, channel *dbmodel.Channel, 
 	if wsUpstreamPool.IsUnsupported(channel.ID) {
 		return nil
 	}
-	if wsUpstreamPool.ShouldSkipWS(channel.ID) {
-		log.Debugf("skipping upstream WS for channel %d (health backoff)", channel.ID)
+	if wsUpstreamPool.ShouldSkipWS(channel.ID, keyID) {
+		log.Debugf("skipping upstream WS for channel %d key %d (health backoff)", channel.ID, keyID)
 		return nil
 	}
 
@@ -766,7 +767,7 @@ func TryUpstreamWSWithPreference(ctx context.Context, channel *dbmodel.Channel, 
 					wsUpstreamPool.MarkUnsupported(channel.ID)
 				} else {
 					log.Debugf("upstream WS dial failed for channel %d: %v", channel.ID, err)
-					wsUpstreamPool.RecordWSFailure(channel.ID)
+					wsUpstreamPool.RecordWSFailure(channel.ID, keyID)
 				}
 				return nil
 			}

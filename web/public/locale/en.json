@@ -586,9 +586,9 @@
       "sessionKeepTime": "Session Keep Time",
       "sessionKeepTimeHint": "Unit: seconds, keeps using the same channel within a session, 0 = disabled",
       "retryEnabled": "Same-Channel Retry",
-      "retryEnabledHint": "When enabled, retries on the same channel for 429/5xx errors before passing through the status code to the client",
-      "maxRetries": "Max Retries",
-      "maxRetriesHint": "Same-channel retry count, only effective when same-channel retry is enabled",
+      "retryEnabledHint": "Each round tries the available keys on a channel before switching channels. Enable this to retry keys that hit rate limits, server errors or connection failures in the same order after all channels fail.",
+      "maxRetries": "Max Rounds",
+      "maxRetriesHint": "Includes the first round. Setting this to 1 still allows switching keys and channels.",
       "items": "Selected Models",
       "addItem": "Add Model",
       "autoAdd": "Auto Add",
@@ -813,10 +813,8 @@
       "noKeys": "No available keys",
       "noModels": "Add or fetch models first"
     },
-    "tabs": {
-      "site": "Site Channels",
-      "manual": "Manual Channels"
-    },
+    "loadFailed": "Failed to load channels: {message}",
+    "empty": "No matching channels",
     "card": {
       "requestCount": "Requests",
       "totalCost": "Total Cost",
@@ -875,6 +873,7 @@
       "baseUrlDelay": "Delay(ms)",
       "advanced": "Advanced Settings",
       "apiKey": "API Key",
+      "keyFailoverHint": "Requests use the session’s preferred key first, then other available keys in ascending ID order. The next channel is tried only after all available keys fail.",
       "customHeader": "Custom Headers",
       "customHeaderKey": "Header Key",
       "customHeaderValue": "Header Value",

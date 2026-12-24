@@ -354,6 +354,9 @@ export function ChannelForm({
                         {t('add')}
                     </Button>
                 </div>
+                {formData.keys.length > 1 && (
+                    <p className="text-xs text-muted-foreground">{t('keyFailoverHint')}</p>
+                )}
                 <div className="space-y-2">
                     {(formData.keys ?? []).map((k, idx) => (
                         <div key={k.id ?? `new-${idx}`} className="flex items-center gap-2">

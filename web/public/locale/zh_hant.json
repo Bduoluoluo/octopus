@@ -586,9 +586,9 @@
       "sessionKeepTime": "會話保持",
       "sessionKeepTimeHint": "單位秒，會話期間保持使用同一供應源，0 表示停用",
       "retryEnabled": "同通道重試",
-      "retryEnabledHint": "啟用後，遇到 429/5xx 等可重試錯誤時先在同通道重試，全部失敗後透傳狀態碼給客戶端",
-      "maxRetries": "最大重試",
-      "maxRetriesHint": "同通道重試次數，僅在開啟同通道重試時生效",
+      "retryEnabledHint": "每輪先嘗試同一供應源的其他可用金鑰，再切換供應源。開啟後，全部失敗才按原順序重試遇到限流、伺服器錯誤或連線失敗的金鑰。",
+      "maxRetries": "最大輪數",
+      "maxRetriesHint": "包含首輪。設為 1 時仍會切換金鑰和供應源。",
       "items": "已選模型",
       "addItem": "新增模型",
       "autoAdd": "自動新增",
@@ -813,10 +813,8 @@
       "noKeys": "無可用金鑰",
       "noModels": "請先新增或取得模型"
     },
-    "tabs": {
-      "site": "站點供應源",
-      "manual": "一般供應源"
-    },
+    "loadFailed": "供應源載入失敗：{message}",
+    "empty": "暫無符合條件的供應源",
     "card": {
       "requestCount": "請求次數",
       "totalCost": "總成本",
@@ -875,6 +873,7 @@
       "baseUrlDelay": "延遲(ms)",
       "advanced": "進階設定",
       "apiKey": "API Key",
+      "keyFailoverHint": "轉發時優先使用工作階段綁定的金鑰，其餘按 ID 從小到大嘗試。目前供應源的可用金鑰全部失敗後再切換供應源。",
       "customHeader": "自定義 Header",
       "customHeaderKey": "Header Key",
       "customHeaderValue": "Header Value",

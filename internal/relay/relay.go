@@ -122,13 +122,12 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 
 	var lastErr error
 	var lastResult attemptResult
-	retryChannels := make(map[int]bool)
 
 	maxRounds := retryRounds(&group)
 
 	for round := 0; round < maxRounds; round++ {
-		if round > 0 {
-			iter.Reset()
+		if round > 0 && !iter.StartRetryRound() {
+			break
 		}
 		for iter.Next() {
 			select {
@@ -148,10 +147,6 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 			}
 
 			item := iter.Item()
-			if round > 0 && !retryChannels[item.ChannelID] {
-				iter.Skip(item.ChannelID, 0, fmt.Sprintf("channel_%d", item.ChannelID), "not eligible for retry")
-				continue
-			}
 
 			// 获取通道
 			channel, err := op.ChannelGet(item.ChannelID, c.Request.Context())
@@ -175,8 +170,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 			}
 
 			// 出站适配器
-			outAdapter := outbound.Get(channel.Type)
-			if outAdapter == nil {
+			if !outbound.IsSupported(channel.Type) {
 				iter.Skip(channel.ID, 0, channel.Name, fmt.Sprintf("unsupported channel type: %d", channel.Type))
 				continue
 			}
@@ -198,30 +192,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 				requestModel, group.Mode, channel.Name, item.ModelName,
 				iter.Index()+1, iter.Len(), iter.IsSticky())
 
-			usedKey := iter.SelectChannelKey(channel)
+			usedKey, result := req.attemptChannel(channel, &group, round+1 < maxRounds)
 			if usedKey.ChannelKey == "" {
 				continue
 			}
-
-			// 每轮每个渠道只尝试一次；下一轮按原候选顺序继续。
-			ra := &relayAttempt{
-				relayRequest:         req,
-				outAdapter:           outAdapter,
-				channel:              channel,
-				usedKey:              usedKey,
-				firstTokenTimeOutSec: group.FirstTokenTimeOut,
-			}
-			result := ra.attempt()
-			if round+1 < maxRounds {
-				retryChannels[channel.ID] = result.channelFailed() && isRetryableStatus(result.StatusCode)
-			}
-
-			// 同通道重试耗尽后记录熔断器失败
 			if result.channelFailed() {
-				failureKind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
-				balancer.RecordFailure(channel.ID, usedKey.ID, internalRequest.Model, failureKind)
 				outlierwindow.Report(channel.ID, false, result.StatusCode, time.Now())
-				if failureKind == balancer.FailureHard {
+				if circuitFailureKind(group.RetryEnabled, result.StatusCode) == balancer.FailureHard {
 					maybeLearnManagedRoute(c.Request.Context(), channel.ID, internalRequest.Model, inboundType, result.Err)
 				}
 			}
@@ -315,6 +292,39 @@ func circuitFailureKind(retryEnabled bool, statusCode int) balancer.FailureKind 
 	return balancer.FailureHard
 }
 
+func (req *relayRequest) attemptChannel(channel *dbmodel.Channel, group *dbmodel.Group, canRetry bool) (dbmodel.ChannelKey, attemptResult) {
+	var usedKey dbmodel.ChannelKey
+	var result attemptResult
+	for key, remaining := range req.iter.ChannelKeys(channel) {
+		usedKey = key
+		attempt := &relayAttempt{
+			relayRequest:         req,
+			outAdapter:           outbound.Get(channel.Type),
+			channel:              channel,
+			usedKey:              key,
+			remainingKeys:        remaining,
+			firstTokenTimeOutSec: group.FirstTokenTimeOut,
+		}
+		result = attempt.attempt()
+		if !result.channelFailed() {
+			break
+		}
+		kind := circuitFailureKind(group.RetryEnabled, result.StatusCode)
+		if req.c == nil && req.internalRequest.IsOpenAIExactReplayRequest() &&
+			result.StatusCode == http.StatusServiceUnavailable && isNoAvailableAccountError(relayErrorMessage(result.Err)) {
+			kind = balancer.FailureHard
+		}
+		balancer.RecordFailure(channel.ID, key.ID, req.internalRequest.Model, kind)
+		if req.requestContext().Err() != nil {
+			break
+		}
+		if canRetry && isRetryableStatus(result.StatusCode) {
+			req.iter.ScheduleKeyRetry(key.ID)
+		}
+	}
+	return usedKey, result
+}
+
 func (ra *relayAttempt) finishSuccessfulAttempt(span *balancer.AttemptSpan) attemptResult {
 	op.ChannelKeyRecordUsage(ra.usedKey, ra.metrics.Stats.InputCost+ra.metrics.Stats.OutputCost)
 	span.End(dbmodel.AttemptSuccess, ra.usedKey.StatusCode, "")
@@ -404,33 +414,25 @@ func (ra *relayAttempt) attempt() attemptResult {
 		}
 	}
 
-	// Distinguish timeout classes in attempt message for logs / UI.
-	failMsg := fwdErr.Error()
-	firstTokenTimeout := isFirstTokenTimeout(ra.requestContext(), fwdErr)
-	requestTimeout := isRequestTimeout(ra.requestContext(), fwdErr)
-	if firstTokenTimeout {
-		failMsg = "timeout=first_token: " + failMsg
-	} else if requestTimeout {
-		failMsg = "timeout=request: " + failMsg
+	attemptErr := fwdErr
+	if isRequestTimeout(ra.requestContext(), fwdErr) {
+		attemptErr = fmt.Errorf("timeout=request: %w", attemptErr)
 	}
 	if upstreamErr != nil {
 		remaining := ra.iter.Len() - ra.iter.Index() - 1
-		reason := upstreamFailoverReason(ra.streamPayloadWritten.Load(), ra.requestContext().Err() != nil, remaining)
-		failMsg += fmt.Sprintf(" [failover=%s remaining_candidates=%d]", reason, remaining)
-		log.Warnf("upstream failure (channel_id=%d status=%d failover=%s remaining_candidates=%d)", ra.channel.ID, statusCode, reason, remaining)
+		reason := upstreamFailoverReason(ra.streamPayloadWritten.Load(), ra.requestContext().Err() != nil, remaining+ra.remainingKeys)
+		attemptErr = fmt.Errorf("%w [failover=%s remaining_candidates=%d remaining_keys=%d]", attemptErr, reason, remaining, ra.remainingKeys)
+		log.Warnf("upstream failure (channel_id=%d key_id=%d status=%d failover=%s remaining_candidates=%d remaining_keys=%d)", ra.channel.ID, ra.usedKey.ID, statusCode, reason, remaining, ra.remainingKeys)
 	}
 
 	op.ChannelKeyRecordUsage(ra.usedKey, 0)
-	span.End(dbmodel.AttemptFailed, statusCode, failMsg)
+	span.End(dbmodel.AttemptFailed, statusCode, attemptErr.Error())
 
 	// Channel 维度统计
 	op.StatsChannelUpdate(ra.channel.ID, dbmodel.StatsMetrics{
 		WaitTime:      span.Duration().Milliseconds(),
 		RequestFailed: 1,
 	})
-
-	// 注意：熔断器记录已移至 Handler() 的同通道重试循环外，
-	// 避免重试期间过早触发熔断
 
 	written := ra.streamPayloadWritten.Load()
 	if written {
@@ -445,8 +447,7 @@ func (ra *relayAttempt) attempt() attemptResult {
 		Success:           false,
 		Written:           written,
 		ResetConversation: statusCode == http.StatusConflict && needsConversationRestart(relayErrorMessage(fwdErr)),
-		FirstTokenTimeout: firstTokenTimeout,
-		Err:               fmt.Errorf("channel %s failed: %s", ra.channel.Name, failMsg),
+		Err:               fmt.Errorf("channel %s failed: %w", ra.channel.Name, attemptErr),
 		StatusCode:        statusCode,
 		RetryAfter:        ra.retryAfter,
 	}

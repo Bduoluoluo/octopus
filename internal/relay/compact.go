@@ -91,13 +91,12 @@ func HandleResponsesCompact(c *gin.Context) {
 	var lastErr error
 	var lastStatusCode int
 	var lastRetryAfter time.Duration
-	retryChannels := make(map[int]bool)
 
 	maxRounds := retryRounds(&group)
 
 	for round := 0; round < maxRounds; round++ {
-		if round > 0 {
-			iter.Reset()
+		if round > 0 && !iter.StartRetryRound() {
+			break
 		}
 		for iter.Next() {
 			select {
@@ -109,10 +108,6 @@ func HandleResponsesCompact(c *gin.Context) {
 			}
 
 			item := iter.Item()
-			if round > 0 && !retryChannels[item.ChannelID] {
-				iter.Skip(item.ChannelID, 0, fmt.Sprintf("channel_%d", item.ChannelID), "not eligible for retry")
-				continue
-			}
 			channel, err := op.ChannelGet(item.ChannelID, c.Request.Context())
 			if err != nil {
 				iter.Skip(item.ChannelID, 0, fmt.Sprintf("channel_%d", item.ChannelID), fmt.Sprintf("channel not found: %v", err))
@@ -128,36 +123,39 @@ func HandleResponsesCompact(c *gin.Context) {
 				continue
 			}
 
-			usedKey := iter.SelectChannelKey(channel)
-			if usedKey.ChannelKey == "" {
-				continue
+			attempted := false
+			for usedKey := range iter.ChannelKeys(channel) {
+				attempted = true
+				statusCode, retryAfter, attemptErr := forwardResponsesCompact(c, metrics, iter, channel, usedKey, body)
+				usedKey.StatusCode = statusCode
+				usedKey.LastUseTimeStamp = time.Now().Unix()
+				op.ChannelKeyRecordUsage(usedKey, metrics.Stats.InputCost+metrics.Stats.OutputCost)
+
+				if attemptErr == nil {
+					op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestSuccess: 1})
+					balancer.RecordSuccess(channel.ID, usedKey.ID, item.ModelName)
+					balancer.SetSticky(apiKeyID, requestModel, channel.ID, usedKey.ID)
+					outlierwindow.Report(channel.ID, true, statusCode, time.Now())
+					metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
+					return
+				}
+				if err := c.Request.Context().Err(); err != nil {
+					metrics.SaveWithChannelStats(c.Request.Context(), false, err, iter.Attempts(), false)
+					return
+				}
+				op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestFailed: 1})
+				failureKind := circuitFailureKind(group.RetryEnabled, statusCode)
+				balancer.RecordFailure(channel.ID, usedKey.ID, item.ModelName, failureKind)
+				if round+1 < maxRounds && isRetryableStatus(statusCode) {
+					iter.ScheduleKeyRetry(usedKey.ID)
+				}
+				lastErr = attemptErr
+				lastStatusCode = statusCode
+				lastRetryAfter = retryAfter
 			}
-
-			statusCode, retryAfter, attemptErr := forwardResponsesCompact(c, metrics, iter, channel, usedKey, body)
-			if round+1 < maxRounds {
-				retryChannels[channel.ID] = attemptErr != nil && isRetryableStatus(statusCode)
+			if attempted {
+				outlierwindow.Report(channel.ID, false, lastStatusCode, time.Now())
 			}
-
-			usedKey.StatusCode = statusCode
-			usedKey.LastUseTimeStamp = time.Now().Unix()
-			op.ChannelKeyRecordUsage(usedKey, metrics.Stats.InputCost+metrics.Stats.OutputCost)
-
-			if attemptErr == nil {
-				op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestSuccess: 1})
-				balancer.RecordSuccess(channel.ID, usedKey.ID, requestModel)
-				balancer.SetSticky(apiKeyID, requestModel, channel.ID, usedKey.ID)
-				outlierwindow.Report(channel.ID, true, statusCode, time.Now())
-				metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
-				return
-			}
-
-			op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestFailed: 1})
-			failureKind := circuitFailureKind(group.RetryEnabled, statusCode)
-			balancer.RecordFailure(channel.ID, usedKey.ID, requestModel, failureKind)
-			outlierwindow.Report(channel.ID, false, statusCode, time.Now())
-			lastErr = attemptErr
-			lastStatusCode = statusCode
-			lastRetryAfter = retryAfter
 		}
 	}
 

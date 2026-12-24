@@ -29,7 +29,6 @@ import { ChannelForm, type ChannelFormData } from './Form';
 import { formatMoney } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { useJumpStore } from '@/stores/jump';
 import { useRuntimeOverview } from '@/api/endpoints/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -37,7 +36,6 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
     const { setIsOpen } = useMorphingDialog();
     const updateChannel = useUpdateChannel();
     const deleteChannel = useDeleteChannel();
-    const requestJump = useJumpStore((state) => state.requestJump);
     const queryClient = useQueryClient();
     const { data: runtime, isFetching: runtimeFetching, refetch: refetchRuntime } = useRuntimeOverview(true, channel.id);
     const [isEditing, setIsEditing] = useState(false);
@@ -194,25 +192,6 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         }, 300);
     };
 
-    const handleManagedSourceJump = (target: 'site' | 'site-channel') => {
-        if (!channel.managed_source) return;
-
-        setIsOpen(false);
-        requestJump(
-            target === 'site'
-                ? {
-                    kind: 'site-account',
-                    siteId: channel.managed_source.site_id,
-                    accountId: channel.managed_source.site_account_id,
-                }
-                : {
-                    kind: 'site-channel-account',
-                    siteId: channel.managed_source.site_id,
-                    accountId: channel.managed_source.site_account_id,
-                },
-        );
-    };
-
     return (
         <>
             <MorphingDialogTitle>
@@ -220,11 +199,6 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                     <h2 className="text-2xl font-bold text-card-foreground">
                         {isEditing ? t('title.edit') : t('title.view')}
                     </h2>
-                    {channel.managed ? (
-                        <Badge variant="outline" className="ml-3 border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
-                            站点投影
-                        </Badge>
-                    ) : null}
                     <MorphingDialogClose
                         className="relative top-0 right-0"
                         variants={{
@@ -241,36 +215,6 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                     <TabsContents>
                         <TabsContent value="viewing" >
                             <div className="max-h-[60vh] overflow-y-auto space-y-4 sm:space-y-5">
-                                {channel.managed ? (
-                                    <section className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
-                                        <div>
-                                            这是站点账号自动投影生成的托管 channel。请到站点管理中修改账号、分组、模型、代理或启停状态；该页面不再允许直接编辑、删除或启停，避免被后续投影覆盖。
-                                        </div>
-                                        {channel.managed_source ? (
-                                            <div className="mt-3 flex flex-wrap gap-2">
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    className="rounded-xl border-amber-500/30 bg-white/70 text-amber-900 hover:bg-white dark:bg-background/40 dark:text-amber-100"
-                                                    onClick={() => handleManagedSourceJump('site')}
-                                                >
-                                                    查看来源站点
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    className="rounded-xl border-amber-500/30 bg-white/70 text-amber-900 hover:bg-white dark:bg-background/40 dark:text-amber-100"
-                                                    onClick={() => handleManagedSourceJump('site-channel')}
-                                                >
-                                                    查看站点渠道
-                                                </Button>
-                                            </div>
-                                        ) : null}
-                                    </section>
-                                ) : null}
-
                                 <section className="rounded-2xl border border-border/70 bg-background/70 p-3 sm:p-4">
                                     <div className="mb-2 flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -530,6 +474,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                                         {channel.keys?.map((key) => (
                                             <div key={key.id} className="flex items-center gap-3 p-3 sm:p-4 border-b last:border-0 hover:bg-accent/5 transition-colors">
                                                 <div className={cn("size-2 shrink-0 rounded-full", key.enabled ? "bg-emerald-500" : "bg-destructive")} />
+                                                <span className="text-xs text-muted-foreground tabular-nums">#{key.id}</span>
 
                                                 <span className="font-mono text-sm truncate min-w-0 flex-1">
                                                     {key.channel_key.length > 10
@@ -596,30 +541,28 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                             </div>
 
                             {/* 操作按钮 */}
-                            {!channel.managed ? (
-                                <div className="grid gap-3 sm:grid-cols-2 pt-2">
-                                    <Button
-                                        onClick={() => (isConfirmingDelete ? setIsConfirmingDelete(false) : setIsEditing(true))}
-                                        variant={isConfirmingDelete ? 'secondary' : 'default'}
-                                        className="w-full rounded-2xl h-12"
-                                    >
-                                        {isConfirmingDelete ? t('actions.cancel') : t('actions.edit')}
-                                    </Button>
-                                    <Button
-                                        onClick={handleDeleteClick}
-                                        disabled={deleteChannel.isPending}
-                                        variant="destructive"
-                                        className="w-full rounded-2xl h-12"
-                                    >
-                                        <Trash2 className={`size-4 transition-transform ${isConfirmingDelete ? 'scale-110' : ''}`} />
-                                        {deleteChannel.isPending
-                                            ? t('actions.deleting')
-                                            : isConfirmingDelete
-                                                ? t('actions.confirmDelete')
-                                                : t('actions.delete')}
-                                    </Button>
-                                </div>
-                            ) : null}
+                            <div className="grid gap-3 sm:grid-cols-2 pt-2">
+                                <Button
+                                    onClick={() => (isConfirmingDelete ? setIsConfirmingDelete(false) : setIsEditing(true))}
+                                    variant={isConfirmingDelete ? 'secondary' : 'default'}
+                                    className="w-full rounded-2xl h-12"
+                                >
+                                    {isConfirmingDelete ? t('actions.cancel') : t('actions.edit')}
+                                </Button>
+                                <Button
+                                    onClick={handleDeleteClick}
+                                    disabled={deleteChannel.isPending}
+                                    variant="destructive"
+                                    className="w-full rounded-2xl h-12"
+                                >
+                                    <Trash2 className={`size-4 transition-transform ${isConfirmingDelete ? 'scale-110' : ''}`} />
+                                    {deleteChannel.isPending
+                                        ? t('actions.deleting')
+                                        : isConfirmingDelete
+                                            ? t('actions.confirmDelete')
+                                            : t('actions.delete')}
+                                </Button>
+                            </div>
                         </TabsContent>
 
                         <TabsContent value="editing">

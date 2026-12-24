@@ -266,10 +266,9 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                     >
                         {keys.length === 0 && <option value={0}>{t('noKeys')}</option>}
                         {keys.map((k, idx) => {
-                            const label = k.remark?.trim()
-                                ? truncate(k.remark.trim(), 10)
-                                : `Key #${idx + 1}`;
-                            return <option key={idx} value={idx}>{label || `#${idx}`}</option>;
+                            const label = k.id ? `Key #${k.id}` : `Key ${idx + 1}`;
+                            const remark = k.remark?.trim();
+                            return <option key={idx} value={idx}>{remark ? `${label} · ${truncate(remark, 10)}` : label}</option>;
                         })}
                     </select>
                     <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 size-3 pointer-events-none text-muted-foreground" />

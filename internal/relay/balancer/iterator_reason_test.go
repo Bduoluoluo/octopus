@@ -1,11 +1,62 @@
 package balancer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/xuanli27/octopus/internal/model"
 )
+
+func TestKeyFailoverPerModelAndRound(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	channel := &model.Channel{ID: 1, Keys: []model.ChannelKey{
+		{ID: 11, Enabled: true, ChannelKey: "eleven"},
+		{ID: 3, Enabled: true, ChannelKey: "three"},
+		{ID: 1, Enabled: true, ChannelKey: " "},
+		{ID: 2, Enabled: false, ChannelKey: "two"},
+		{ID: 9, Enabled: true, ChannelKey: "nine"},
+		{ID: 5, Enabled: true, ChannelKey: "five"},
+	}}
+	group := model.Group{Mode: model.GroupModeFailover, Items: []model.GroupItem{
+		{ChannelID: 1, ModelName: "primary", Priority: 1},
+		{ChannelID: 1, ModelName: "secondary", Priority: 2},
+	}}
+	iterator := NewIteratorWithPreference(group, 1, "alias", &SessionEntry{ChannelID: 1, ChannelKeyID: 9})
+	for count := int64(0); count < getThreshold(); count++ {
+		RecordFailure(1, 5, "primary", FailureHard)
+	}
+	checkKeys := func(name string, want []int, retryKey int) {
+		t.Helper()
+		if !iterator.Next() || iterator.Item().ModelName != name {
+			t.Fatalf("missing candidate %s", name)
+		}
+		var actual []int
+		for key := range iterator.ChannelKeys(channel) {
+			actual = append(actual, key.ID)
+			if key.ID == retryKey {
+				iterator.ScheduleKeyRetry(key.ID)
+			}
+		}
+		if !slices.Equal(actual, want) {
+			t.Fatalf("%s: got %v, want %v", name, actual, want)
+		}
+	}
+	checkKeys("primary", []int{9, 3, 11}, 3)
+	checkKeys("secondary", []int{3, 5, 9, 11}, 5)
+	if iterator.Next() || !iterator.StartRetryRound() {
+		t.Fatal("expected second round")
+	}
+	checkKeys("primary", []int{3}, 0)
+	checkKeys("secondary", []int{5}, 0)
+	if iterator.Next() || iterator.StartRetryRound() {
+		t.Fatal("unexpected extra round")
+	}
+	if channel.Keys[0].ID != 11 {
+		t.Fatal("cached key order changed")
+	}
+}
 
 func TestIteratorRecordsRouteReasonOnAttempt(t *testing.T) {
 	group := model.Group{

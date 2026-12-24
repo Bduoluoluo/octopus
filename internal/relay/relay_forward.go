@@ -113,7 +113,7 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 				return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation")
 			}
 		}
-		wsUpstreamPool.RecordWSFailure(ra.channel.ID)
+		wsUpstreamPool.RecordWSFailure(ra.channel.ID, ra.usedKey.ID)
 		return -1, nil // fall through to HTTP
 	}
 
@@ -129,6 +129,10 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 		wsUpstreamPool.RemoveConn(pc)
 		log.Debugf("upstream WS stream failed (channel=%s, key=%d, continuation=%t, written=%t, status=%d, err=%v)",
 			ra.channel.Name, ra.usedKey.ID, continuation, ra.getStreamWriter().Written(), reader.FailureStatus(), err)
+		var eventErr *wsUpstreamEventError
+		if errors.As(err, &eventErr) {
+			return ra.wsEventFailure(eventErr)
+		}
 		if requiresUpstreamWSContinuation(ra.internalRequest) && !ra.streamPayloadWritten.Load() && shouldReconnectUpstreamWSBeforeReplay(err) {
 			log.Debugf("upstream WS stream failure eligible for reconnect before replay (channel=%s, key=%d, previous_response_id=%s)",
 				ra.channel.Name, ra.usedKey.ID, currentPreviousResponseID(ra.internalRequest))
@@ -142,13 +146,13 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 			return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation")
 		}
 		if ra.requestContext().Err() == nil {
-			wsUpstreamPool.RecordWSFailure(ra.channel.ID)
+			wsUpstreamPool.RecordWSFailure(ra.channel.ID, ra.usedKey.ID)
 		}
 		return reader.FailureStatus(), err
 	}
 
 	wsUpstreamPool.Put(pc)
-	wsUpstreamPool.RecordWSSuccess(ra.channel.ID)
+	wsUpstreamPool.RecordWSSuccess(ra.channel.ID, ra.usedKey.ID)
 	ra.recordSuccessfulWSAffinity(pc)
 	return 200, nil
 }
@@ -167,7 +171,7 @@ func (ra *relayAttempt) retryViaFreshUpstreamWS(ctx context.Context, reqBody []b
 		log.Warnf("upstream WS redial send failed for channel %s: %v", ra.channel.Name, retryErr)
 		log.Debugf("fresh upstream WS redial send failed (channel=%s, key=%d, err=%v)", ra.channel.Name, ra.usedKey.ID, retryErr)
 		wsUpstreamPool.RemoveConn(redialed)
-		wsUpstreamPool.RecordWSFailure(ra.channel.ID)
+		wsUpstreamPool.RecordWSFailure(ra.channel.ID, ra.usedKey.ID)
 		if requiresUpstreamWSContinuation(ra.internalRequest) {
 			balancer.DeleteSticky(ra.apiKeyID, ra.requestModel)
 			return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation"), true
@@ -187,19 +191,24 @@ func (ra *relayAttempt) retryViaFreshUpstreamWS(ctx context.Context, reqBody []b
 		wsUpstreamPool.RemoveConn(redialed)
 		log.Debugf("fresh upstream WS redial stream failed (channel=%s, key=%d, status=%d, err=%v)",
 			ra.channel.Name, ra.usedKey.ID, reader.FailureStatus(), streamErr)
+		var eventErr *wsUpstreamEventError
+		if errors.As(streamErr, &eventErr) {
+			status, failure := ra.wsEventFailure(eventErr)
+			return status, failure, true
+		}
 		if requiresUpstreamWSContinuation(ra.internalRequest) && isContinuationTransportFailure(streamErr) {
 			balancer.DeleteSticky(ra.apiKeyID, ra.requestModel)
 			return http.StatusConflict, fmt.Errorf("upstream continuation transport unavailable; please restart the conversation"), true
 		}
 		if ra.requestContext().Err() == nil {
-			wsUpstreamPool.RecordWSFailure(ra.channel.ID)
+			wsUpstreamPool.RecordWSFailure(ra.channel.ID, ra.usedKey.ID)
 		}
 		return reader.FailureStatus(), streamErr, true
 	}
 	log.Debugf("fresh upstream WS redial succeeded (channel=%s, key=%d, previous_response_id=%s)",
 		ra.channel.Name, ra.usedKey.ID, currentPreviousResponseID(ra.internalRequest))
 	wsUpstreamPool.Put(redialed)
-	wsUpstreamPool.RecordWSSuccess(ra.channel.ID)
+	wsUpstreamPool.RecordWSSuccess(ra.channel.ID, ra.usedKey.ID)
 	ra.recordSuccessfulWSAffinity(redialed)
 	return http.StatusOK, nil, true
 }

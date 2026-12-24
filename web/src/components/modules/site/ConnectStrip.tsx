@@ -7,7 +7,6 @@ import { useSiteChannelList } from '@/api/endpoints/site-channel';
 import { useGroupList } from '@/api/endpoints/group';
 import { useAPIKeyList } from '@/api/endpoints/apikey';
 import { useNavStore } from '@/components/modules/navbar';
-import { useChannelTabStore } from '@/components/modules/channel/tab-store';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -54,7 +53,6 @@ export function SiteConnectStrip() {
     // across multiple application instances.
     const latestSyncJob = syncJobs?.find((job) => job.status === 'queued' || job.status === 'running') ?? syncJobs?.[0];
     const setActiveItem = useNavStore((s) => s.setActiveItem);
-    const setChannelTab = useChannelTabStore((s) => s.setActiveTab);
 
     const progress = useMemo(() => {
         const hasAccounts = (sites ?? []).some((s) => (s.accounts?.length ?? 0) > 0);
@@ -128,17 +126,6 @@ export function SiteConnectStrip() {
                             {syncRuntime.failed > 0 ? ` · 失败 ${syncRuntime.failed}` : ''}
                         </span>
                     ) : null}
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setChannelTab('site');
-                            setActiveItem('channel');
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted/60"
-                    >
-                        站点渠道
-                        <ChevronRight className="size-3.5" />
-                    </button>
                     <button
                         type="button"
                         onClick={() => setActiveItem('group')}

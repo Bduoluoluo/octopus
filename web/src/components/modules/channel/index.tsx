@@ -4,21 +4,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChannelList } from '@/api/endpoints/channel';
 import { Card } from './Card';
 import { useSearchStore, useToolbarViewOptionsStore } from '@/components/modules/toolbar';
-import { SiteChannelSection } from '@/components/modules/site-channel';
+import { useTranslations } from 'next-intl';
 import { cn } from '@/lib/utils';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
-import { AnimatePresence, motion } from 'motion/react';
 import {
     isChannelJumpTarget,
     type ChannelJumpTarget,
     type PendingJump,
     useJumpStore,
 } from '@/stores/jump';
-import { useChannelTabStore } from './tab-store';
 
 type ChannelPendingJump = PendingJump & { target: ChannelJumpTarget };
 
 export function Channel() {
+    const t = useTranslations('channel');
     const { data: channelsData, isLoading, error } = useChannelList();
     const pendingJump = useJumpStore((state) => state.pending);
     const clearPending = useJumpStore((state) => state.clearPending);
@@ -28,7 +27,6 @@ export function Channel() {
     const sortField = useToolbarViewOptionsStore((s) => s.getSortField(pageKey));
     const sortOrder = useToolbarViewOptionsStore((s) => s.getSortOrder(pageKey));
     const [highlightedChannelId, setHighlightedChannelId] = useState<number | null>(null);
-    const activeTab = useChannelTabStore((s) => s.activeTab);
     const channelCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
     const pendingChannelJump = pendingJump && isChannelJumpTarget(pendingJump.target)
@@ -54,7 +52,7 @@ export function Channel() {
 
     const sortedChannels = useMemo(() => {
         if (!channelsData) return [];
-        return [...channelsData].sort((a, b) => {
+        return channelsData.filter((channel) => !channel.raw.managed).sort((a, b) => {
             const diff = sortField === 'name'
                 ? a.raw.name.localeCompare(b.raw.name)
                 : a.raw.id - b.raw.id;
@@ -78,21 +76,14 @@ export function Channel() {
         });
     }, [sortedChannels, searchTerm, targetedChannelId]);
 
-    const visibleManualChannels = useMemo(
-        () => visibleChannels.filter((channel) => !channel.raw.managed),
-        [visibleChannels],
-    );
-
-    const targetedManagedChannel = useMemo(
-        () => visibleChannels.find((channel) => channel.raw.id === targetedChannelId && channel.raw.managed) ?? null,
-        [visibleChannels, targetedChannelId],
-    );
-
     useEffect(() => {
-        if (!pendingChannelJump) return;
-        if (activeTab !== 'manual') return;
+        if (!pendingChannelJump || !channelsData) return;
 
         const channelId = pendingChannelJump.target.channelId;
+        if (!visibleChannels.some((channel) => channel.raw.id === channelId)) {
+            clearPending(pendingChannelJump.requestId);
+            return;
+        }
         const node = channelCardRefs.current.get(channelId);
         if (!node) return;
 
@@ -103,7 +94,7 @@ export function Channel() {
         }, 80);
 
         return () => window.clearTimeout(timer);
-    }, [pendingChannelJump, clearPending, flashChannelCard, visibleManualChannels.length, targetedManagedChannel, activeTab]);
+    }, [pendingChannelJump, channelsData, visibleChannels, clearPending, flashChannelCard]);
 
     const renderChannelCard = useCallback((item: NonNullable<typeof channelsData>[number]) => (
         <div
@@ -117,7 +108,7 @@ export function Channel() {
         </div>
     ), [highlightedChannelId, layout, setChannelCardRef]);
 
-    const manualColumnCompute = useCallback((width: number) => {
+    const computeColumns = useCallback((width: number) => {
         if (layout === 'list') return 1;
         const MIN_CARD_WIDTH = 320;
         const GUTTER = 16;
@@ -125,19 +116,7 @@ export function Channel() {
         return Math.max(1, Math.min(6, cols));
     }, [layout]);
 
-    const manualHeader = targetedManagedChannel ? (
-        <section className="space-y-3 px-1 pb-4">
-            <div>
-                <div className="text-sm font-semibold">定位的托管渠道</div>
-                <div className="text-xs text-muted-foreground">
-                    这个渠道由站点账号投影生成，默认不会出现在普通渠道列表中。
-                </div>
-            </div>
-            {renderChannelCard(targetedManagedChannel)}
-        </section>
-    ) : undefined;
-
-    const manualFooter = isLoading ? (
+    const footer = isLoading ? (
         <div className={cn('grid gap-4', layout === 'list' ? 'grid-cols-1' : 'md:grid-cols-2 lg:grid-cols-3')}>
             {Array.from({ length: layout === 'list' ? 2 : 3 }).map((_, index) => (
                 <div key={index} className="h-56 animate-pulse rounded-3xl border border-border/70 bg-muted/40" />
@@ -145,48 +124,23 @@ export function Channel() {
         </div>
     ) : error ? (
         <div className="rounded-3xl border border-destructive/30 bg-destructive/10 px-4 py-6 text-sm text-destructive">
-            普通渠道加载失败：{error.message}
+            {t('loadFailed', { message: error.message })}
         </div>
-    ) : visibleManualChannels.length === 0 && !targetedManagedChannel ? (
+    ) : visibleChannels.length === 0 ? (
         <div className="rounded-3xl border border-border/70 bg-card/70 px-4 py-8 text-center text-sm text-muted-foreground">
-            当前筛选下没有普通渠道
+            {t('empty')}
         </div>
     ) : null;
 
     return (
-        <div className="flex h-full min-h-0 flex-col">
-            <div className="relative flex-1 min-h-0">
-                <AnimatePresence mode="wait" initial={false}>
-                    <motion.div
-                        key={activeTab}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
-                        className="absolute inset-0 flex flex-col min-h-0"
-                    >
-                        {activeTab === 'site' ? (
-                            <SiteChannelSection
-                                searchTerm={searchTerm}
-                                sortField={sortField}
-                                sortOrder={sortOrder}
-                                layout={layout}
-                            />
-                        ) : (
-                            <VirtualizedGrid
-                                items={visibleManualChannels}
-                                layout={layout}
-                                columns={manualColumnCompute}
-                                estimateItemHeight={216}
-                                header={manualHeader}
-                                footer={manualFooter}
-                                getItemKey={(item) => `channel-${item.raw.id}`}
-                                renderItem={renderChannelCard}
-                            />
-                        )}
-                    </motion.div>
-                </AnimatePresence>
-            </div>
-        </div>
+        <VirtualizedGrid
+            items={visibleChannels}
+            layout={layout}
+            columns={computeColumns}
+            estimateItemHeight={216}
+            footer={footer}
+            getItemKey={(item) => `channel-${item.raw.id}`}
+            renderItem={renderChannelCard}
+        />
     );
 }

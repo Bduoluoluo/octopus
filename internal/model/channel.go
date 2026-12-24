@@ -1,8 +1,10 @@
 package model
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,6 +142,7 @@ type ChannelKey struct {
 
 type ChannelKeySelectOptions struct {
 	ExcludeKeyIDs  map[int]struct{}
+	AllowedKeyIDs  map[int]bool
 	PreferredKeyID int
 }
 
@@ -221,45 +224,50 @@ func (c *Channel) GetBaseUrl() string {
 }
 
 func (c *Channel) GetChannelKey(opts ...ChannelKeySelectOptions) ChannelKey {
-	if c == nil || len(c.Keys) == 0 {
-		return ChannelKey{}
-	}
-
 	var selectOpts ChannelKeySelectOptions
 	if len(opts) > 0 {
 		selectOpts = opts[0]
 	}
-
-	if selectOpts.PreferredKeyID > 0 {
-		for _, k := range c.Keys {
-			if k.ID != selectOpts.PreferredKeyID || !k.Enabled || k.ChannelKey == "" {
-				continue
-			}
-			if _, excluded := selectOpts.ExcludeKeyIDs[k.ID]; excluded {
-				break
-			}
-			return k
-		}
-	}
-
-	best := ChannelKey{}
-	bestSet := false
-
-	for _, k := range c.Keys {
-		if !k.Enabled || k.ChannelKey == "" {
-			continue
-		}
-		if _, excluded := selectOpts.ExcludeKeyIDs[k.ID]; excluded {
-			continue
-		}
-		if !bestSet || k.ID < best.ID {
-			best = k
-			bestSet = true
-		}
-	}
-
-	if !bestSet {
+	keys := c.OrderedKeys(selectOpts)
+	if len(keys) == 0 {
 		return ChannelKey{}
 	}
-	return best
+	return keys[0]
+}
+
+func (c *Channel) OrderedKeys(opts ChannelKeySelectOptions) []ChannelKey {
+	if c == nil || len(c.Keys) == 0 {
+		return nil
+	}
+	var keys []ChannelKey
+	for _, key := range c.Keys {
+		if !key.Enabled || strings.TrimSpace(key.ChannelKey) == "" {
+			continue
+		}
+		if opts.AllowedKeyIDs != nil && !opts.AllowedKeyIDs[key.ID] {
+			continue
+		}
+		if _, excluded := opts.ExcludeKeyIDs[key.ID]; excluded {
+			continue
+		}
+		if len(c.Keys) == 1 {
+			return c.Keys
+		}
+		if keys == nil {
+			keys = make([]ChannelKey, 0, len(c.Keys))
+		}
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(left, right ChannelKey) int {
+		if opts.PreferredKeyID > 0 && left.ID != right.ID {
+			if left.ID == opts.PreferredKeyID {
+				return -1
+			}
+			if right.ID == opts.PreferredKeyID {
+				return 1
+			}
+		}
+		return cmp.Compare(left.ID, right.ID)
+	})
+	return keys
 }
