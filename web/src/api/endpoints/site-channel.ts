@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../client';
 import { logger } from '@/lib/logger';
 import type { SitePlatform } from './site';
-import type { AutoGroupType } from './channel';
+import type { AutoGroupType, ChannelCompactMode } from './channel';
 
 export type SiteModelRouteType =
     | 'unknown'
@@ -71,6 +71,7 @@ export type SiteProjectedChannelSettings = {
     auto_group: AutoGroupType;
     effective_auto_group: AutoGroupType;
     param_override: string;
+    compact_mode?: ChannelCompactMode;
     global_override: boolean;
 };
 
@@ -265,6 +266,7 @@ function normalizeProjectedChannel(channel: Partial<SiteProjectedChannelSettings
         auto_group: normalizeAutoGroup(channel?.auto_group),
         effective_auto_group: normalizeAutoGroup(channel?.effective_auto_group),
         param_override: typeof channel?.param_override === 'string' ? channel.param_override : '',
+        compact_mode: channel?.compact_mode || 'auto',
         global_override: channel?.global_override === true,
     };
 }
@@ -355,6 +357,7 @@ export type SiteProjectedChannelSettingsUpdateRequest = {
     channel_id: number;
     auto_group: AutoGroupType;
     param_override: string;
+    compact_mode?: ChannelCompactMode;
 };
 
 export type SiteManualModelAddEntry = {

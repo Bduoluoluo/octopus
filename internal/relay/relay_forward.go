@@ -23,6 +23,9 @@ import (
 
 func (ra *relayAttempt) forward() (int, error) {
 	ctx := ra.requestContext()
+	if ra.compactV2 {
+		return ra.forwardCompactV2(ctx)
+	}
 
 	// 尝试上游 WebSocket（仅 OpenAI Response outbound 类型；必须是客户端 WS 入站且新开关显式启用）
 	if ra.channel.Type == outbound.OutboundTypeOpenAIResponse &&

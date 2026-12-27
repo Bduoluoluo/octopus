@@ -102,7 +102,8 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		metrics.SetWSMode(dbmodel.RelayLogWSModeReplay)
 		metrics.SetWSRecovery(dbmodel.RelayLogWSRecoveryReplay)
 	}
-	responsesPassthroughRequired := internalRequest.HasOpenAIResponsesPassthrough()
+	compactV2 := isCompactV2(internalRequest)
+	responsesPassthroughRequired := compactV2 || internalRequest.HasOpenAIResponsesPassthrough()
 	responsesPassthroughCapableFound := false
 
 	// 请求级上下文
@@ -118,6 +119,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		iter:            iter,
 		rawBody:         rawBody,
 		heartbeat:       hb,
+		compactV2:       compactV2,
 	}
 
 	var lastErr error
@@ -206,7 +208,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 			if result.Success {
 				outlierwindow.Report(channel.ID, true, result.StatusCode, time.Now())
 
-				if inboundType == inbound.InboundTypeOpenAIResponse && req.internalRequest.RawAPIFormat == model.APIFormatOpenAIResponse {
+				if !compactV2 && inboundType == inbound.InboundTypeOpenAIResponse && req.internalRequest.RawAPIFormat == model.APIFormatOpenAIResponse {
 					// The streaming aggregator may already have been consumed by metrics.
 					internalResponse := metrics.InternalResponse
 					if internalResponse == nil {
@@ -474,6 +476,13 @@ func parseRequest(inboundType inbound.InboundType, c *gin.Context, reader *relay
 		return nil, nil, nil, err
 	}
 
+	if inboundType == inbound.InboundTypeOpenAIResponse {
+		body, err = restoreHTTPCompactInput(body, c.GetInt("api_key_id"))
+		if err != nil {
+			resp.Error(c, http.StatusBadRequest, err.Error())
+			return nil, nil, nil, err
+		}
+	}
 	inAdapter := inbound.Get(inboundType)
 	internalRequest, err := inAdapter.TransformRequest(c.Request.Context(), body)
 	if err != nil {

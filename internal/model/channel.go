@@ -13,6 +13,23 @@ import (
 
 var ErrUnsupportedChannelType = errors.New("unsupported channel type")
 
+const (
+	CompactModeAuto       = "auto"
+	CompactModeNative     = "native"
+	CompactModeCompatible = "compatible"
+)
+
+var ErrInvalidCompactMode = errors.New("invalid compact_mode, expected auto, native or compatible")
+
+func ValidateCompactMode(mode string) error {
+	switch mode {
+	case CompactModeAuto, CompactModeNative, CompactModeCompatible:
+		return nil
+	default:
+		return ErrInvalidCompactMode
+	}
+}
+
 type AutoGroupType int
 
 const (
@@ -84,6 +101,7 @@ type Channel struct {
 	AutoGroup         AutoGroupType         `json:"auto_group" gorm:"default:0"`
 	CustomHeader      []CustomHeader        `json:"custom_header" gorm:"serializer:json"`
 	WSMode            ChannelWSMode         `json:"ws_mode" gorm:"type:varchar(16);not null;default:'inherit'"`
+	CompactMode       string                `json:"compact_mode" gorm:"type:varchar(16);not null;default:'auto'"`
 	ParamOverride     *string               `json:"param_override"`
 	PromptSuffix      *string               `json:"prompt_suffix"`
 	ChannelProxy      *string               `json:"-" gorm:"column:channel_proxy"`
@@ -166,6 +184,7 @@ type ChannelUpdateRequest struct {
 	AutoGroup         *AutoGroupType         `json:"auto_group,omitempty"`
 	CustomHeader      *[]CustomHeader        `json:"custom_header,omitempty"`
 	WSMode            *ChannelWSMode         `json:"ws_mode,omitempty"`
+	CompactMode       *string                `json:"compact_mode,omitempty"`
 	ChannelProxy      *string                `json:"-"`
 	ParamOverride     *string                `json:"param_override,omitempty"`
 	PromptSuffix      *string                `json:"prompt_suffix,omitempty"`

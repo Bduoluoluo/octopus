@@ -39,6 +39,7 @@ export enum AutoGroupType {
 }
 
 export type ChannelWSMode = 'inherit' | 'off' | 'passthrough' | 'transform';
+export type ChannelCompactMode = 'auto' | 'native' | 'compatible';
 
 export type BaseUrl = {
     url: string;
@@ -91,6 +92,7 @@ export type Channel = {
     auto_group: AutoGroupType;
     custom_header: CustomHeader[];
     ws_mode: ChannelWSMode;
+    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -127,6 +129,7 @@ export type CreateChannelRequest = {
     auto_group?: AutoGroupType;
     custom_header?: CustomHeader[];
     ws_mode?: ChannelWSMode;
+    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -153,6 +156,7 @@ export type UpdateChannelRequest = {
     auto_group?: AutoGroupType;
     custom_header?: CustomHeader[];
     ws_mode?: ChannelWSMode;
+    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -212,6 +216,7 @@ export function useChannelList(enabled = true) {
                 base_urls: item.base_urls ?? [],
                 custom_header: item.custom_header ?? [],
                 ws_mode: item.ws_mode ?? 'inherit',
+                compact_mode: item.compact_mode || 'auto',
                 keys: item.keys ?? [],
                 proxy_mode: item.proxy_mode ?? 'direct',
                 proxy_config_id: item.proxy_config_id ?? null,
@@ -373,10 +378,13 @@ export function useEnableChannel() {
  * // 在 onSuccess 中获取模型列表
  * fetchModel.data // ['gpt-4', 'gpt-3.5-turbo', ...]
  */
+export type TestModelMode = 'normal' | 'compact_direct' | 'compact_compatible';
+
 export type TestModelRequest = {
     channel_id?: number;
     channel?: Channel | CreateChannelRequest;
     model: string;
+    mode?: TestModelMode;
     key_index?: number;
     timeout_ms?: number;
 };
@@ -387,6 +395,7 @@ export type TestModelResult = {
     delay_ms: number;
     error?: string;
     output?: string;
+    compact_path?: 'native' | 'summary';
 };
 
 export function useTestChannelModel() {

@@ -25,6 +25,7 @@ import { useEnableSiteAccount } from '@/api/endpoints/site';
 import { isSupportedRouteType } from './constants';
 import { translateSiteMessage } from '../site/site-message';
 import type { SiteChannelTableHandle } from './ModelTable';
+import type { AdvancedSettings } from './AdvancedSettingsDialog';
 import {
     getBaseGroupKey,
     makeModelKey,
@@ -101,7 +102,7 @@ export function useSiteAccountPanel({
     const [editingProjectedGroup, setEditingProjectedGroup] = useState<SiteChannelGroup | null>(null);
     const [editingAdvancedGroup, setEditingAdvancedGroup] = useState<SiteChannelGroup | null>(null);
     const [selectedAdvancedChannelId, setSelectedAdvancedChannelId] = useState<number | null>(null);
-    const [advancedForm, setAdvancedForm] = useState<Record<number, { param_override: string }>>({});
+    const [advancedForm, setAdvancedForm] = useState<Record<number, AdvancedSettings>>({});
     const [addingManualGroup, setAddingManualGroup] = useState<SiteChannelGroup | null>(null);
     const [manualModelsInput, setManualModelsInput] = useState('');
     const [manualModelRouteType, setManualModelRouteType] = useState<SiteModelRouteType>('openai_chat');
@@ -461,10 +462,11 @@ export function useSiteAccountPanel({
     };
 
     const handleOpenAdvancedSettings = (group: SiteChannelGroup) => {
-        const form: Record<number, { param_override: string }> = {};
+        const form: Record<number, AdvancedSettings> = {};
         group.projected_channels.forEach((channel) => {
             form[channel.channel_id] = {
                 param_override: channel.param_override ?? '',
+                compact_mode: channel.compact_mode,
             };
         });
         setEditingAdvancedGroup(group);
@@ -535,10 +537,10 @@ export function useSiteAccountPanel({
         });
     };
 
-    const handleAdvancedParamChange = (channelId: number, value: string) => {
+    const handleAdvancedSettingsChange = (channelId: number, value: AdvancedSettings) => {
         setAdvancedForm((current) => ({
             ...current,
-            [channelId]: { ...(current[channelId] ?? { param_override: '' }), param_override: value },
+            [channelId]: value,
         }));
     };
 
@@ -568,6 +570,7 @@ export function useSiteAccountPanel({
             channel_id: channel.channel_id,
             auto_group: channel.auto_group,
             param_override: advancedForm[channel.channel_id]?.param_override?.trim() ?? '',
+            compact_mode: channel.route_type === 'openai_response' ? advancedForm[channel.channel_id]?.compact_mode : undefined,
         }));
         advancedMutation.mutate(payload, {
             onSuccess: () => {
@@ -826,7 +829,7 @@ export function useSiteAccountPanel({
         handleSaveProjectedKeys,
 
         handleCloseAdvancedSettings,
-        handleAdvancedParamChange,
+        handleAdvancedSettingsChange,
         handleSaveAdvancedSettings,
 
         handleCloseAddManualModels,

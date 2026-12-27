@@ -3,7 +3,7 @@ package conf
 const GitHubRepository = "Bduoluoluo/octopus"
 
 var (
-	Version   = "v1.0.0"
+	Version   = "v2.3.0"
 	Commit    = "unknown"
 	BuildTime = "unknown"
 	Author    = "Bduoluoluo"

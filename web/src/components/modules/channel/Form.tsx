@@ -1,6 +1,7 @@
-import { ChannelType, isSupportedChannelType, channelTypeLabel, type AutoGroupType, type Channel, type ChannelWSMode, useFetchModel } from '@/api/endpoints/channel';
+import { ChannelType, isSupportedChannelType, channelTypeLabel, type AutoGroupType, type Channel, type ChannelCompactMode, type ChannelWSMode, useFetchModel } from '@/api/endpoints/channel';
 import { ProxySelector } from '@/components/modules/proxy-pool/ProxySelector';
 import { TestPanel } from './TestPanel';
+import { CompactModeSelect } from './CompactModeSelect';
 import {
     Select,
     SelectContent,
@@ -33,6 +34,7 @@ export interface ChannelFormData {
     base_urls: Channel['base_urls'];
     custom_header: Channel['custom_header'];
     ws_mode: ChannelWSMode;
+    compact_mode: ChannelCompactMode;
     proxy_mode: Channel['proxy_mode'];
     proxy_config_id: number | null;
     param_override: string;
@@ -52,6 +54,7 @@ export interface ChannelFormData {
 
 export interface ChannelFormProps {
     formData: ChannelFormData;
+    savedChannel?: Channel;
     onFormDataChange: (data: ChannelFormData) => void;
     onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
     isPending: boolean;
@@ -71,6 +74,7 @@ import {
 
 export function ChannelForm({
     formData,
+    savedChannel,
     onFormDataChange,
     onSubmit,
     isPending,
@@ -493,7 +497,15 @@ export function ChannelForm({
                 </div>
             </div>
 
-            <TestPanel formData={formData} />
+            {formData.type === ChannelType.OpenAIResponse && (
+                <CompactModeSelect
+                    value={formData.compact_mode}
+                    onChange={(compact_mode) => onFormDataChange({ ...formData, compact_mode })}
+                    disabled={isPending}
+                />
+            )}
+
+            <TestPanel key={`${formData.type}-${savedChannel?.id ?? 'draft'}`} formData={formData} channel={savedChannel} />
 
             <div className="rounded-xl border bg-card p-4">
                 <ProxySelector

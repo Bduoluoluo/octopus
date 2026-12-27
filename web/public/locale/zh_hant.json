@@ -798,6 +798,24 @@
       "title": "模型測試",
       "hint": "使用目前表單設定發送真實請求，無需先儲存；測試可能產生上游費用。",
       "unsupported": "此渠道協議已退役或不受支援，無法進行模型測試。",
+      "modeLabel": "測試方式",
+      "mode": {
+        "normal": "一般呼叫",
+        "compact_direct": "遠端壓縮 · 直測",
+        "compact_compatible": "遠端壓縮 · 相容"
+      },
+      "hintMode": {
+        "compact_direct": "透過 /responses 的 compaction_trigger 直接測試原生 V2 壓縮。",
+        "compact_compatible": "略過原生壓縮，強制使用 /responses 產生上下文摘要。"
+      },
+      "path": {
+        "native": "原生 V2 壓縮",
+        "summary": "相容摘要"
+      },
+      "verified": "續聊驗證通過",
+      "verifyHint": "壓縮後，僅使用壓縮結果繼續對話，檢查模型能否複述隨機驗證碼。每個模型最多呼叫兩次，共用逾時限制，可能產生額外費用。",
+      "cacheHint": "直測會更新已儲存渠道中該模型的 V2 支援狀態。",
+      "missingPath": "伺服器未依選定方式完成壓縮，請檢查 Octopus 版本。",
       "timeoutLabel": "單次逾時：",
       "keyLabel": "測試 Key",
       "modelCount": "{total} 個模型（上游 {sync} + 自訂 {custom}）",
@@ -911,6 +929,19 @@
       "autoGroupFuzzy": "模糊比對",
       "autoGroupExact": "準確比對",
       "autoGroupRegex": "正規比對",
+      "compact": {
+        "label": "遠端壓縮模式",
+        "mode": {
+          "auto": "自動",
+          "native": "強制原生",
+          "compatible": "強制相容"
+        },
+        "hint": {
+          "auto": "優先使用原生壓縮。上游不支援時改用摘要，依渠道、模型和壓縮介面快取偵測結果 24 小時。",
+          "native": "僅使用上游原生壓縮。上游不支援時回傳錯誤。",
+          "compatible": "略過原生壓縮，使用同一上游模型產生可繼續對話的文字摘要。"
+        }
+      },
       "wsMode": "Responses WS 模式",
       "wsModeInherit": "跟隨全域",
       "wsModePassthrough": "直通",
@@ -944,7 +975,7 @@
     },
     "advanced": {
       "title": "站點供應源進階設定",
-      "description": "配置分組 {group} 下各投影供應源的參數覆蓋。自動分組請前往「模型組」頁面右上角統一配置，自訂 Header 請在站點設定中統一配置。",
+      "description": "設定上游分組 {group} 下各投影渠道的參數覆蓋和遠端壓縮。自動分組請在「模型組」中設定，自訂 Header 請在站點設定中配置。",
       "channelList": "投影供應源",
       "empty": "目前分組暫無投影供應源",
       "paramOverride": "參數覆蓋 JSON",

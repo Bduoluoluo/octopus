@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,7 +32,7 @@ type responsesCompactRequest struct {
 
 type responsesCompactResponse struct {
 	Model       string                         `json:"model"`
-	ServiceTier string                         `json:"service_tier"`
+	ServiceTier string                         `json:"service_tier,omitempty"`
 	ID          string                         `json:"id"`
 	Object      string                         `json:"object"`
 	CreatedAt   int64                          `json:"created_at"`
@@ -71,6 +70,11 @@ func HandleResponsesCompact(c *gin.Context) {
 
 	requestModel := compactReq.Model
 	apiKeyID := c.GetInt("api_key_id")
+	body, err = restoreCompactInput(body, apiKeyID, requestModel)
+	if err != nil {
+		resp.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	group, err := op.GroupGetEnabledMap(requestModel, c.Request.Context())
 	if err != nil {
@@ -194,82 +198,71 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		span.End(dbmodel.AttemptFailed, 0, err.Error())
 		return 0, 0, fmt.Errorf("failed to set compact request model: %w", err)
 	}
-	request, err := buildResponsesCompactRequest(c.Request.Context(), channel, usedKey.ChannelKey, bodyForChannel)
+	call := compactCall{apiKeyID: metrics.APIKeyID, model: metrics.RequestModel, mode: channel.CompactMode}
+	result, err := call.run(c.Request.Context(), channel, usedKey.ChannelKey, bodyForChannel, c.Request.Header)
+	metrics.startTransportCount(result.sent, upstreamModel)
 	if err != nil {
-		span.End(dbmodel.AttemptFailed, 0, err.Error())
-		return 0, 0, fmt.Errorf("failed to create compact request: %w", err)
-	}
-	if err := helper.ApplyParamOverride(request, channel.ParamOverride); err != nil {
-		span.End(dbmodel.AttemptFailed, 0, err.Error())
-		return 0, 0, fmt.Errorf("failed to apply compact request overrides: %w", err)
-	}
-	if channel.PromptSuffix != nil {
-		if err := helper.ApplyPromptSuffix(request, channel.Type, *channel.PromptSuffix); err != nil {
-			span.End(dbmodel.AttemptFailed, 0, err.Error())
-			return 0, 0, fmt.Errorf("failed to append prompt suffix: %w", err)
-		}
-	}
-	transportBody, readErr := readOutboundRequestBody(request)
-	if readErr != nil {
-		span.End(dbmodel.AttemptFailed, 0, readErr.Error())
-		return 0, 0, fmt.Errorf("failed to read compact request body: %w", readErr)
-	}
-	metrics.startTransportCount(transportBody, upstreamModel)
-	copyProxyHeaders(c.Request.Header, channel, request.Header)
-
-	response, err := sendCompactRequest(channel, request)
-	if err != nil {
-		span.End(dbmodel.AttemptFailed, 0, err.Error())
-		return 0, 0, fmt.Errorf("failed to send compact request: %w", err)
-	}
-	defer response.Body.Close()
-
-	body, readErr := io.ReadAll(response.Body)
-	if readErr != nil {
-		span.End(dbmodel.AttemptFailed, http.StatusBadGateway, readErr.Error())
-		return http.StatusBadGateway, 0, fmt.Errorf("failed to read compact response body: %w", readErr)
-	}
-
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		retryAfter := parseRetryAfter(response.Header.Get("Retry-After"))
-		statusCode := normalizeUpstreamStatusCode(response.StatusCode, string(body))
-		span.End(dbmodel.AttemptFailed, statusCode, string(body))
-		return statusCode, retryAfter, fmt.Errorf("upstream error: %d: %s", response.StatusCode, string(body))
-	}
-
-	body = newCacheRatioOverride(channel).rewriteJSON(body)
-	var compactResp responsesCompactResponse
-	if err = upstreamPayloadError(body, ""); err == nil {
-		err = json.Unmarshal(body, &compactResp)
-		if err == nil && compactResp.ID == "" && compactResp.Object == "" && len(compactResp.Output) == 0 {
-			err = ErrEmptyUpstreamResponse
-		}
-	}
-	if err != nil {
-		status := http.StatusBadGateway
-		var upstreamErr *transformerModel.ResponseError
-		if errors.As(err, &upstreamErr) {
-			status = upstreamErr.StatusCode
-		}
+		status := result.failureStatus(err)
 		span.End(dbmodel.AttemptFailed, status, err.Error())
-		return status, parseRetryAfter(response.Header.Get("Retry-After")), err
+		return status, parseRetryAfter(result.header.Get("Retry-After")), err
 	}
 
-	copyProxyResponseHeaders(c.Writer.Header(), response.Header)
-	contentType := response.Header.Get("Content-Type")
-	if strings.TrimSpace(contentType) == "" {
-		contentType = "application/json"
-	}
+	copyProxyResponseHeaders(c.Writer.Header(), result.header)
+	c.Header("X-Octopus-Compact-Path", result.path())
 	c.Writer.Header().Del("Content-Length")
-	c.Data(response.StatusCode, contentType, mapResponseModelJSON(body, metrics.RequestModel, metrics.observe))
-	actual := compactResp.Model
+	c.Data(result.status, "application/json", mapResponseModelJSON(result.body, metrics.RequestModel, metrics.observe))
+	actual := result.compact.Model
 	if actual == "" {
 		actual = metrics.UpstreamRequestModel
 	}
-	metrics.SetInternalResponse(compactResponseToInternalResponse(&compactResp), actual)
+	metrics.SetInternalResponse(compactResponseToInternalResponse(&result.compact), actual)
 
-	span.End(dbmodel.AttemptSuccess, response.StatusCode, "")
-	return response.StatusCode, 0, nil
+	span.End(dbmodel.AttemptSuccess, result.status, "")
+	return result.status, 0, nil
+}
+
+// One key attempt may make two HTTP calls. Only the final call contributes
+// transport usage, retry policy and response headers to the relay.
+type compactResult struct {
+	status  int
+	header  http.Header
+	sent    []byte
+	body    []byte
+	compact responsesCompactResponse
+
+	summary  bool
+	cacheKey compactCacheKey
+}
+
+func (r *compactResult) path() string {
+	if r.summary {
+		return "summary"
+	}
+	return "native"
+}
+
+func (r *compactResult) failureStatus(err error) int {
+	if r.status < 200 || r.status >= 300 {
+		return normalizeUpstreamStatusCode(r.status, string(r.body))
+	}
+	var upstreamErr *transformerModel.ResponseError
+	if errors.As(err, &upstreamErr) {
+		return upstreamErr.StatusCode
+	}
+	return http.StatusBadGateway
+}
+
+func (r *responsesCompactResponse) hasCompaction() bool {
+	for _, raw := range r.Output {
+		var item struct {
+			Type      string
+			Encrypted string `json:"encrypted_content"`
+		}
+		if json.Unmarshal(raw, &item) == nil && (item.Type == "compaction" || item.Type == "compaction_summary") && strings.TrimSpace(item.Encrypted) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func buildResponsesCompactRequest(ctx context.Context, channel *dbmodel.Channel, key string, requestBody []byte) (*http.Request, error) {
@@ -299,10 +292,11 @@ func copyProxyHeaders(src http.Header, channel *dbmodel.Channel, dst http.Header
 		}
 	}
 	for _, header := range channel.CustomHeader {
-		if strings.EqualFold(header.HeaderKey, "Content-Type") {
+		name := strings.TrimSpace(header.HeaderKey)
+		if name == "" || strings.EqualFold(name, "Content-Type") {
 			continue
 		}
-		dst.Set(header.HeaderKey, header.HeaderValue)
+		dst.Set(name, header.HeaderValue)
 	}
 	// 防止 Go 默认 User-Agent 泄露到上游
 	if dst.Get("User-Agent") == "" {

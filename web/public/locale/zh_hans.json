@@ -798,6 +798,24 @@
       "title": "模型测试",
       "hint": "使用当前表单配置发送真实请求，无需先保存；测试可能产生上游费用。",
       "unsupported": "该渠道协议已退役或不受支持，无法进行模型测试。",
+      "modeLabel": "测试方式",
+      "mode": {
+        "normal": "普通调用",
+        "compact_direct": "远端压缩 · 直测",
+        "compact_compatible": "远端压缩 · 兼容"
+      },
+      "hintMode": {
+        "compact_direct": "通过 /responses 的 compaction_trigger 直接测试原生 V2 压缩。",
+        "compact_compatible": "跳过原生压缩，强制用 /responses 生成上下文摘要。"
+      },
+      "path": {
+        "native": "原生 V2 压缩",
+        "summary": "兼容摘要"
+      },
+      "verified": "续聊验证通过",
+      "verifyHint": "压缩后，只用压缩结果继续对话，检查模型能否复述随机校验码。每个模型最多调用两次，共用一次超时，可能产生额外费用。",
+      "cacheHint": "直测会更新已保存渠道中该模型的 V2 支持状态。",
+      "missingPath": "服务端未按选定方式完成压缩，请检查 Octopus 版本。",
       "timeoutLabel": "单次超时：",
       "keyLabel": "测试 Key",
       "modelCount": "{total} 个模型（上游 {sync} + 自定义 {custom}）",
@@ -911,6 +929,19 @@
       "autoGroupFuzzy": "模糊匹配",
       "autoGroupExact": "准确匹配",
       "autoGroupRegex": "正则匹配",
+      "compact": {
+        "label": "远端压缩模式",
+        "mode": {
+          "auto": "自动",
+          "native": "强制原生",
+          "compatible": "强制兼容"
+        },
+        "hint": {
+          "auto": "优先使用原生压缩。上游不支持时改用摘要，按渠道、模型和压缩接口缓存检测结果 24 小时。",
+          "native": "仅使用上游原生压缩。上游不支持时返回错误。",
+          "compatible": "跳过原生压缩，使用同一上游模型生成可继续对话的文本摘要。"
+        }
+      },
       "wsMode": "Responses WS 模式",
       "wsModeInherit": "跟随全局",
       "wsModePassthrough": "直通",
@@ -944,7 +975,7 @@
     },
     "advanced": {
       "title": "站点渠道高级设置",
-      "description": "配置分组 {group} 下各投影渠道的参数覆盖。自动分组请前往「模型组」页面右上角统一配置，自定义 Header 请在站点设置中统一配置。",
+      "description": "配置上游分组 {group} 下各投影渠道的参数覆盖和远端压缩。自动分组请在「模型组」中配置，自定义 Header 请在站点设置中配置。",
       "channelList": "投影渠道",
       "empty": "当前分组暂无投影渠道",
       "paramOverride": "参数覆盖 JSON",

@@ -117,7 +117,7 @@ func createChannel(c *gin.Context) {
 		channel.ProxyConfigID = nil
 	}
 	if err := op.ChannelCreate(&channel, c.Request.Context()); err != nil {
-		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) {
+		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) || errors.Is(err, model.ErrInvalidCompactMode) {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -144,7 +144,7 @@ func updateChannel(c *gin.Context) {
 	}
 	channel, err := op.ChannelUpdate(&req, c.Request.Context())
 	if err != nil {
-		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) {
+		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) || errors.Is(err, model.ErrInvalidCompactMode) {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}

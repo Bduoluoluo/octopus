@@ -138,7 +138,7 @@ export function SiteAccountPanel(props: {
                 pending={p.advancedMutation.isPending}
                 onClose={p.handleCloseAdvancedSettings}
                 onSelectChannel={p.setSelectedAdvancedChannelId}
-                onParamChange={p.handleAdvancedParamChange}
+                onSettingsChange={p.handleAdvancedSettingsChange}
                 onSave={p.handleSaveAdvancedSettings}
             />
 

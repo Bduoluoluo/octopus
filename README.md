@@ -12,6 +12,22 @@ Migration source, capability boundaries and validation: [protocol migration](doc
 
 [简体中文](README_zh.md)
 
+## Remote compaction in v2.3.0
+
+Choose a mode in the OpenAI Responses channel editor or projected channel advanced settings. Octopus accepts Codex `compaction_trigger` items over HTTP or WebSocket on `/v1/responses` and retains the standalone `/v1/responses/compact` endpoint. Compaction uses HTTP upstream. Regular turns keep their configured transport.
+
+| Mode | Behavior |
+| --- | --- |
+| Auto (default) | Try native compaction first. If the provider explicitly rejects compaction, answers normally or returns a completed empty output, request a summary with the same channel, source key and model. |
+| Force native | Use only native compaction with the existing channel and source key failover policy. |
+| Force compatibility | Skip the native attempt and summarize via the upstream `/responses` endpoint. |
+
+Auto caches capability per channel, upstream model and endpoint for 24 hours in memory. Restarting the process or changing the upstream URL, keys, custom headers or parameter overrides resets the decision. Authentication, throttling, timeouts and transient failures keep their existing handling. A provider that ignores the trigger may charge for both calls.
+
+Run the direct and compatibility tests in Model test to compare the results. The direct test bypasses the cache, checks native V2 and refreshes the capability record for a saved channel. The compatibility test forces summarization. Both ask the model to recall a random verification code in a follow-up with only the checkpoint for context. Each test uses up to two potentially billable calls per model under one timeout.
+
+**Deployment**  The first compatible summary creates `data/compact.key`. Persist and back up this file separately from database exports and share it across replicas. Compatible summaries are bound to the original access key and public group name. They must return through Octopus with that same key file. Losing the file or changing the access key or group name makes the checkpoint unreadable. Native checkpoints remain provider-specific. Text summaries may omit details and the source history must fit in a regular model request.
+
 ## Requirements
 
 Go 1.25+, Node.js 22, pnpm 11.1.2.

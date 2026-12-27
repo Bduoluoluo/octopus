@@ -798,6 +798,24 @@
       "title": "Model Test",
       "hint": "Send a real request using the current form without saving first. Upstream charges may apply.",
       "unsupported": "This channel protocol is retired or unsupported; model testing is unavailable.",
+      "modeLabel": "Test mode",
+      "mode": {
+        "normal": "Standard",
+        "compact_direct": "Compact · Direct",
+        "compact_compatible": "Compact · Compatible"
+      },
+      "hintMode": {
+        "compact_direct": "Test native V2 compaction using compaction_trigger on /responses.",
+        "compact_compatible": "Skip native compaction and generate a summary with /responses."
+      },
+      "path": {
+        "native": "Native V2 compaction",
+        "summary": "Summary conversion"
+      },
+      "verified": "Follow-up verified",
+      "verifyHint": "A follow-up uses only the compacted context to recall a random code. Each model may incur charges for up to two calls within the same timeout.",
+      "cacheHint": "The direct test updates V2 support for this saved channel and model.",
+      "missingPath": "The server did not confirm the selected compaction method. Check the Octopus version.",
       "timeoutLabel": "Timeout:",
       "keyLabel": "Test Key",
       "modelCount": "{total} models (synced {sync} + custom {custom})",
@@ -911,6 +929,19 @@
       "autoGroupFuzzy": "Fuzzy",
       "autoGroupExact": "Exact",
       "autoGroupRegex": "Regex",
+      "compact": {
+        "label": "Remote compaction mode",
+        "mode": {
+          "auto": "Automatic",
+          "native": "Force native",
+          "compatible": "Force compatibility"
+        },
+        "hint": {
+          "auto": "Try native compaction first and use a summary if unsupported. Octopus caches support for 24 hours per channel, model and compaction endpoint.",
+          "native": "Only use native compaction. Return an error if the upstream lacks support.",
+          "compatible": "Skip native compaction and use the same upstream model to generate a text summary for the next turn."
+        }
+      },
       "wsMode": "Responses WS Mode",
       "wsModeInherit": "Inherit global",
       "wsModePassthrough": "Passthrough",
@@ -944,7 +975,7 @@
     },
     "advanced": {
       "title": "Site Channel Advanced Settings",
-      "description": "Configure parameter overrides for projected channels under group {group}. Configure auto grouping from the top-right of the Model Groups page. Configure custom headers in Site Settings.",
+      "description": "Configure parameter overrides and remote compaction for projected channels under {group}. Manage auto grouping in Model Groups and custom headers in Site Settings.",
       "channelList": "Projected channels",
       "empty": "No projected channels in this group",
       "paramOverride": "Parameter override JSON",

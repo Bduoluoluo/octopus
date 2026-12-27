@@ -226,10 +226,8 @@ func buildSiteChannelGroups(ctx context.Context, site model.Site, account model.
 			continue
 		}
 		projectedChannels[binding.ChannelID] = channel
-		routeType := model.SiteModelRouteTypeOpenAIChat
-		if _, parsed := model.ParseSiteChannelBindingKey(binding.GroupKey); parsed != "" {
-			routeType = parsed
-		}
+		// Unsplit API sites use plain group keys even for Responses channels.
+		routeType := model.SiteModelRouteTypeFromOutboundType(channel.Type)
 		paramOverride := ""
 		if channel.ParamOverride != nil {
 			paramOverride = *channel.ParamOverride
@@ -242,6 +240,7 @@ func buildSiteChannelGroups(ctx context.Context, site model.Site, account model.
 			AutoGroup:      channel.AutoGroup,
 			EffectiveGroup: EffectiveProjectedChannelAutoGroup(*channel),
 			ParamOverride:  paramOverride,
+			CompactMode:    channel.CompactMode,
 			GlobalOverride: globalAutoGroup,
 		})
 		for _, key := range channel.Keys {
@@ -418,6 +417,11 @@ func UpdateSiteProjectedChannelSettings(siteID int, accountID int, req []model.S
 		if err := ValidateJSONOverrideObject(item.ParamOverride); err != nil {
 			return err
 		}
+		if item.CompactMode != nil {
+			if err := model.ValidateCompactMode(*item.CompactMode); err != nil {
+				return err
+			}
+		}
 		channelIDs = append(channelIDs, item.ChannelID)
 	}
 
@@ -442,6 +446,9 @@ func UpdateSiteProjectedChannelSettings(siteID int, accountID int, req []model.S
 		paramOverride := strings.TrimSpace(item.ParamOverride)
 		updates := map[string]any{
 			"auto_group": item.AutoGroup,
+		}
+		if item.CompactMode != nil {
+			updates["compact_mode"] = *item.CompactMode
 		}
 		if paramOverride == "" {
 			updates["param_override"] = nil

@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/xuanli27/octopus/internal/conf"
 	dbmodel "github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/relay/balancer"
 	"github.com/xuanli27/octopus/internal/transformer/model"
-	"github.com/gin-gonic/gin"
 )
 
 // maxSSEEventSize 定义 SSE 事件的最大大小。
@@ -93,6 +93,7 @@ type relayRequest struct {
 	requestModel    string
 	groupID         int
 	groupSessionTTL int
+	compactV2       bool
 	iter            *balancer.Iterator
 
 	// rawBody 保存客户端原始请求 body，用于同格式（如 Anthropic→Anthropic）直通转发时

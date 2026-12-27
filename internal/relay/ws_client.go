@@ -144,7 +144,16 @@ func processWSResponseCreate(
 	// Remove WS-only fields
 	delete(reqBody, "type")
 	requestModel := strings.TrimSpace(extractWSRequestModel(reqBody))
-	allowStoredRestore := wsRequestExplicitlyRequestsContinuation(reqBody)
+	restored, err := restoreCompactFields(reqBody, apiKeyID, requestModel)
+	if err != nil {
+		writeWSError(ctx, conn, 400, "invalid_request", err.Error())
+		return conversationState
+	}
+	if restored {
+		delete(history, requestModel)
+		conversationState = nil
+	}
+	allowStoredRestore := !restored && wsRequestExplicitlyRequestsContinuation(reqBody)
 	requestedPreviousResponseID := ""
 	if raw, ok := reqBody["previous_response_id"]; ok && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &requestedPreviousResponseID)
@@ -172,10 +181,8 @@ func processWSResponseCreate(
 		}
 	}
 
-	// Check for generate: false (warmup). Codex-style clients use this as a
-	// prewarm probe and do not expect a synthetic completed response turn.
-	// Acknowledging it locally caused some clients to wait forever for a normal
-	// response lifecycle. Prime the upstream pool best-effort, then stay silent.
+	// Current Codex waits for an explicit prewarm completion. Keep older
+	// generate:false probes silent and never create a synthetic replay ID.
 	if genRaw, ok := reqBody["generate"]; ok {
 		var generate bool
 		if json.Unmarshal(genRaw, &generate) == nil && !generate {
@@ -183,6 +190,12 @@ func processWSResponseCreate(
 				log.Warnf("ws warmup failed (apikey=%d): %v", apiKeyID, err)
 			} else {
 				log.Debugf("ws warmup ready (apikey=%d)", apiKeyID)
+			}
+			if isCodexPrewarm(reqBody["client_metadata"]) {
+				event := json.RawMessage(`{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","status":"completed","output":[]}}`)
+				if err := writeWSEvent(ctx, conn, event); err != nil {
+					log.Warnf("ws prewarm completion: %v", err)
+				}
 			}
 			return conversationState
 		}
@@ -205,7 +218,7 @@ func processWSResponseCreate(
 		writeWSError(ctx, conn, 400, "invalid_request", err.Error())
 		return conversationState
 	}
-	continuationRequested := allowStoredRestore || requestContainsToolOutputs(originalRequest)
+	continuationRequested := !restored && (allowStoredRestore || requestContainsToolOutputs(originalRequest))
 	if !continuationRequested {
 		delete(history, requestModel)
 		conversationState = nil
@@ -213,7 +226,9 @@ func processWSResponseCreate(
 	}
 	var executionRequest *transformerModel.InternalLLMRequest
 	if conversationState != nil && continuationRequested {
-		if conversationState.ShouldUseNativeContinuation(originalRequest) {
+		if isCompactV2(originalRequest) && conversationState.MatchesPreviousResponseID(originalRequest.OpenAIPreviousResponseID()) {
+			executionRequest = conversationState.BuildReplayRequest(originalRequest)
+		} else if conversationState.ShouldUseNativeContinuation(originalRequest) {
 			log.Debugf("ws relay using native continuation (apikey=%d, request_model=%s, previous_response_id=%s)", apiKeyID, requestModel, currentPreviousResponseID(originalRequest))
 		} else if conversationState.ShouldUseLocalReplay(originalRequest) {
 			executionRequest = conversationState.BuildReplayRequest(originalRequest)
@@ -275,6 +290,10 @@ func processWSResponseCreate(
 	}
 
 	result = finalizeWSRelay(ctx, conn, req, result)
+	if result.Success && req.compactV2 {
+		delete(history, requestModel)
+		return nil
+	}
 	if result.Success {
 		if conversationState == nil {
 			conversationState = &wsConversationState{}
@@ -303,6 +322,16 @@ func processWSResponseCreate(
 	}
 
 	return conversationState
+}
+
+func isCodexPrewarm(data json.RawMessage) bool {
+	var metadata struct {
+		Turn string `json:"x-codex-turn-metadata"`
+	}
+	var turn struct {
+		Kind string `json:"request_kind"`
+	}
+	return json.Unmarshal(data, &metadata) == nil && json.Unmarshal([]byte(metadata.Turn), &turn) == nil && turn.Kind == "prewarm"
 }
 
 func bestEffortWarmupUpstreamWS(
@@ -426,11 +455,14 @@ func newWSRelayRequest(
 		groupSessionTTL: group.SessionKeepTime,
 		iter:            iter,
 		streamWriter:    NewWSStreamWriter(ctx, conn),
+		compactV2:       isCompactV2(executionRequest),
 	}, &group, nil
 }
 
 func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) wsRelayResult {
-	replayExact := req != nil && req.internalRequest != nil && req.internalRequest.IsOpenAIExactReplayRequest()
+	// A compaction may rebuild history intentionally. It is a full generation,
+	// so the short recovery budget applies only to ordinary replay.
+	replayExact := req != nil && !req.compactV2 && req.internalRequest != nil && req.internalRequest.IsOpenAIExactReplayRequest()
 	relayCtx := ctx
 	if replayExact {
 		budget := 15 * time.Second
@@ -489,6 +521,10 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				continue
 			}
 
+			if req.compactV2 && !supportsResponsesCompact(channel.Type) {
+				req.iter.Skip(channel.ID, 0, channel.Name, "remote compaction requires Responses")
+				continue
+			}
 			if !outbound.IsSupported(channel.Type) {
 				req.iter.Skip(channel.ID, 0, channel.Name, fmt.Sprintf("unsupported channel type: %d", channel.Type))
 				continue

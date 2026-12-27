@@ -1,10 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Play, ChevronDown } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import {
+    ChannelType,
     useTestChannelModel,
     type Channel,
     type CreateChannelRequest,
+    type TestModelMode,
+    type TestModelRequest,
     type TestModelResult,
     isSupportedChannelType,
 } from '@/api/endpoints/channel';
@@ -15,13 +18,14 @@ import { toast } from '@/components/common/Toast';
 
 type TestStatus = 'idle' | 'testing' | 'ok' | 'client_error' | 'server_error' | 'network_error';
 
-interface ModelTestState {
+const compactModes = ['compact_direct', 'compact_compatible'] as const;
+const testModes = ['normal', ...compactModes] as const;
+
+type ModelTestState = Partial<TestModelResult> & {
     status: TestStatus;
-    delay_ms?: number;
-    status_code?: number;
-    error?: string;
-    output?: string;
-}
+};
+
+type ModelResults = Partial<Record<TestModelMode, ModelTestState>>;
 
 interface TestPanelProps {
     // 优先测试已保存渠道，否则使用当前表单中的配置。
@@ -33,10 +37,12 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
     const t = useTranslations('channel.test');
     const testModel = useTestChannelModel();
 
-    const [timeoutSec, setTimeoutSec] = useState<number>(10);
+    const [normalTimeout, setNormalTimeout] = useState(10);
+    const [compactTimeout, setCompactTimeout] = useState(60);
     const [keyIndex, setKeyIndex] = useState<number>(0);
+    const [selectedMode, setSelectedMode] = useState<TestModelMode>('normal');
     const [selected, setSelected] = useState<Set<string>>(new Set());
-    const [results, setResults] = useState<Map<string, ModelTestState>>(new Map());
+    const [results, setResults] = useState<Map<string, ModelResults>>(new Map());
     const [isBatch, setIsBatch] = useState(false);
 
     const modelStr = channel ? channel.model : (formData?.model ?? '');
@@ -64,6 +70,10 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
 
     const channelType = channel?.type ?? formData?.type;
     const isUnsupported = channelType === undefined || !isSupportedChannelType(channelType);
+    const supportsCompact = channelType === ChannelType.OpenAIResponse;
+    const mode = supportsCompact ? selectedMode : 'normal';
+    const timeoutSec = mode === 'normal' ? normalTimeout : compactTimeout;
+    const setTimeoutSec = mode === 'normal' ? setNormalTimeout : setCompactTimeout;
 
     const effectiveKeyIndex = Math.min(Math.max(0, keyIndex), Math.max(0, keys.length - 1));
     const hasValidKey = Boolean(keys[effectiveKeyIndex]?.channel_key.trim());
@@ -71,9 +81,28 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
     const isBusy = isBatch || testModel.isPending;
     const selectedModels = modelInfo.all.filter((model) => selected.has(model));
 
-    const buildRequest = (model: string) => {
+    // Compare the two probes only for the same upstream. Exclude usage counters
+    // and the selected test mode, and keep credentials out of React/DOM keys.
+    const source = channel ?? formData;
+    const config = JSON.stringify([
+        channel?.id, channelType, modelStr, customModelStr, source?.base_urls,
+        effectiveKeyIndex, keys.map((k) => [k.id, k.enabled, k.channel_key]),
+        source?.proxy_mode, source?.proxy_config_id, source?.custom_header,
+        source?.param_override, source?.prompt_suffix, normalTimeout, compactTimeout,
+    ]);
+    const [previousConfig, setPreviousConfig] = useState(config);
+    if (previousConfig !== config) {
+        setPreviousConfig(config);
+        setResults(new Map());
+    }
+    // Ignore late completions even after changing a field and changing it back.
+    const revision = useRef(0);
+    useLayoutEffect(() => () => { revision.current += 1; }, [config]);
+
+    const buildRequest = (model: string): TestModelRequest => {
         const base = {
             model,
+            mode,
             key_index: effectiveKeyIndex,
             timeout_ms: timeoutSec * 1000,
         };
@@ -113,19 +142,24 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
     const updateResult = (model: string, next: ModelTestState) => {
         setResults((prev) => {
             const m = new Map(prev);
-            m.set(model, next);
+            m.set(model, { ...prev.get(model), [mode]: next });
             return m;
         });
     };
 
     const toState = (r: TestModelResult): ModelTestState => {
         let status: TestStatus;
-        if (r.status_code >= 200 && r.status_code < 300 && !r.error) status = 'ok';
+        const success = r.status_code >= 200 && r.status_code < 300 && !r.error;
+        // Do not count a normal model test or native pass-through as a successful compatibility test.
+        const expected = mode === 'compact_direct' ? 'native' : 'summary';
+        if (success && mode !== 'normal' && r.compact_path !== expected) {
+            return { status: 'client_error', error: t('missingPath'), status_code: r.status_code, delay_ms: r.delay_ms };
+        }
+        if (success) status = 'ok';
         else if (r.status_code === 0) status = 'network_error';
         else if (r.status_code >= 500) status = 'server_error';
-        else if (r.status_code >= 400) status = 'client_error';
         else status = 'client_error';
-        return { status, delay_ms: r.delay_ms, status_code: r.status_code, error: r.error, output: r.output };
+        return { ...r, status };
     };
 
     const notifyFailure = (model: string, state: ModelTestState) => {
@@ -136,18 +170,22 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
     };
 
     const runOne = async (model: string) => {
+        const startedAtRevision = revision.current;
         const req = buildRequest(model);
         updateResult(model, { status: 'testing' });
         try {
-            const r = await testModel.mutateAsync(req as Parameters<typeof testModel.mutateAsync>[0]);
+            const r = await testModel.mutateAsync(req);
+            if (revision.current !== startedAtRevision) return;
             const next = toState(r);
             updateResult(model, next);
             if (next.status === 'ok') {
-                toast.success(next.output || t('successNoOutput'), { description: model });
+                const message = next.compact_path ? t(`path.${next.compact_path}`) : next.output || t('successNoOutput');
+                toast.success(message, { description: model });
             } else {
                 notifyFailure(model, next);
             }
         } catch (e) {
+            if (revision.current !== startedAtRevision) return;
             const next: ModelTestState = {
                 status: 'client_error',
                 error: (e as { message?: string })?.message ?? 'request failed',
@@ -159,10 +197,12 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
 
     const runBatch = async () => {
         if (isBusy || selectedModels.length === 0) return;
+        const startedAtRevision = revision.current;
         setIsBatch(true);
         try {
             for (const model of selectedModels) {
                 await runOne(model);
+                if (revision.current !== startedAtRevision) break;
             }
         } finally {
             setIsBatch(false);
@@ -200,6 +240,7 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
 
     const renderStatusChip = (state?: ModelTestState) => {
         if (!state || state.status === 'idle' || state.status === 'testing') return null;
+        if (state.status_code === undefined) return null;
         if (state.status === 'network_error') {
             return (
                 <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-mono bg-red-500/15 text-red-700 dark:text-red-400">
@@ -230,6 +271,25 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
         );
     };
 
+    const renderCompactResult = (testMode: typeof compactModes[number], state?: ModelTestState) => {
+        if (!state) return null;
+        return (
+            <div key={testMode} className="min-w-0 basis-full space-y-1 border-t border-border/50 py-1 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    {renderDot(state)}
+                    <span className="font-medium">{t(`mode.${testMode}`)}</span>
+                    {state.status === 'ok' && <span className="text-emerald-700 dark:text-emerald-400">{t('verified')}</span>}
+                    <div className="ml-auto flex items-center gap-1.5">
+                        {renderStatusChip(state)}
+                        {renderDelay(state)}
+                    </div>
+                </div>
+                {state.error && <p className="text-destructive wrap-anywhere">{state.error}</p>}
+                {state.output && <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{state.output}</pre>}
+            </div>
+        );
+    };
+
     return (
         <aside className="w-full min-w-0 rounded-xl border border-border bg-card/50 p-4 flex flex-col gap-3">
             <header className="flex flex-wrap items-end justify-between gap-2 pb-2 border-b border-border">
@@ -249,6 +309,34 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                 </label>
             </header>
             <p className="text-xs text-muted-foreground">{t(isUnsupported ? 'unsupported' : 'hint')}</p>
+
+            {supportsCompact && (
+                <div className="space-y-1.5 text-xs">
+                    <div role="group" aria-label={t('modeLabel')} className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+                        {testModes.map((item) => (
+                            <button
+                                key={item}
+                                type="button"
+                                aria-pressed={item === mode}
+                                disabled={isBusy}
+                                onClick={() => setSelectedMode(item)}
+                                className={cn(
+                                    'flex-1 rounded-md px-2 py-1.5 whitespace-nowrap disabled:opacity-60',
+                                    item === mode ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                                )}
+                            >
+                                {t(`mode.${item}`)}
+                            </button>
+                        ))}
+                    </div>
+                    {mode !== 'normal' && (
+                        <p className="text-muted-foreground">
+                            {t(`hintMode.${mode}`)} {t('verifyHint')}
+                            {mode === 'compact_direct' && channel && <> {t('cacheHint')}</>}
+                        </p>
+                    )}
+                </div>
+            )}
 
             <div className="text-xs text-muted-foreground">
                 {t('modelCount', { total: modelInfo.all.length, sync: modelInfo.syncCount, custom: modelInfo.customCount })}
@@ -280,12 +368,13 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                     <div className="text-xs text-muted-foreground text-center py-6">{t('noModels')}</div>
                 ) : (
                     modelInfo.all.map((m) => {
-                        const state = results.get(m);
+                        const modelResults = results.get(m);
+                        const state = modelResults?.[mode];
                         const checked = selected.has(m);
                         return (
                             <div
                                 key={m}
-                                className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-background/50 border border-border/50 hover:bg-background transition-colors group"
+                                className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-md bg-background/50 border border-border/50 hover:bg-background transition-colors group"
                             >
                                 <input
                                     type="checkbox"
@@ -310,9 +399,14 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                                 >
                                     <Play className="size-3 text-foreground" />
                                 </button>
-                                {renderDot(state)}
-                                {renderDelay(state)}
-                                {renderStatusChip(state)}
+                                {(mode === 'normal' || !state) && (
+                                    <>
+                                        {renderDot(state)}
+                                        {renderDelay(state)}
+                                        {renderStatusChip(state)}
+                                    </>
+                                )}
+                                {mode !== 'normal' && compactModes.map((item) => renderCompactResult(item, modelResults?.[item]))}
                             </div>
                         );
                     })

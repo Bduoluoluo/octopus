@@ -284,7 +284,7 @@ func TestResponseModelCompactProxy(t *testing.T) {
 			t.Errorf("compact suffix missing or duplicated: %+v, %v", payload, err)
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(writer, `{"id":"compact-1","model":"returned-model","output":[],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		_, _ = io.WriteString(writer, `{"id":"compact-1","model":"returned-model","output":[{"type":"compaction","encrypted_content":"opaque"}],"usage":{"input_tokens":10,"output_tokens":2}}`)
 	}))
 	defer server.Close()
 	recorder := httptest.NewRecorder()

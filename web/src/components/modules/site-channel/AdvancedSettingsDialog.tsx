@@ -3,6 +3,7 @@
 import { useTranslations } from 'next-intl';
 import type { SiteChannelGroup, SiteProjectedChannelSettings } from '@/api/endpoints/site-channel';
 import { Button } from '@/components/ui/button';
+import { CompactModeSelect } from '@/components/modules/channel/CompactModeSelect';
 import {
     Dialog,
     DialogContent,
@@ -14,16 +15,16 @@ import {
 import { cn } from '@/lib/utils';
 import { routeTypeLabel } from './utils';
 
-type AdvancedForm = Record<number, { param_override: string }>;
+export type AdvancedSettings = Pick<SiteProjectedChannelSettings, 'param_override' | 'compact_mode'>;
 
 type Props = {
     group: SiteChannelGroup | null;
     selectedChannelId: number | null;
-    form: AdvancedForm;
+    form: Record<number, AdvancedSettings>;
     pending: boolean;
     onClose: () => void;
     onSelectChannel: (channelId: number) => void;
-    onParamChange: (channelId: number, value: string) => void;
+    onSettingsChange: (channelId: number, value: AdvancedSettings) => void;
     onSave: () => void;
 };
 
@@ -34,7 +35,7 @@ export function AdvancedSettingsDialog({
     pending,
     onClose,
     onSelectChannel,
-    onParamChange,
+    onSettingsChange,
     onSave,
 }: Props) {
     const t = useTranslations();
@@ -94,9 +95,10 @@ export function AdvancedSettingsDialog({
                                 channel={selected}
                                 form={form[selected.channel_id] ?? {
                                     param_override: selected.param_override ?? '',
+                                    compact_mode: selected.compact_mode,
                                 }}
                                 pending={pending}
-                                onParamChange={onParamChange}
+                                onSettingsChange={onSettingsChange}
                             />
                         ) : (
                             <div className="flex min-h-48 items-center justify-center rounded-2xl border border-dashed border-border/70 bg-muted/10 text-sm text-muted-foreground">
@@ -122,12 +124,12 @@ function AdvancedChannelEditor({
     channel,
     form,
     pending,
-    onParamChange,
+    onSettingsChange,
 }: {
     channel: SiteProjectedChannelSettings;
-    form: { param_override: string };
+    form: AdvancedSettings;
     pending: boolean;
-    onParamChange: (channelId: number, value: string) => void;
+    onSettingsChange: Props['onSettingsChange'];
 }) {
     const t = useTranslations();
     return (
@@ -140,11 +142,18 @@ function AdvancedChannelEditor({
                     </div>
                 </div>
             </div>
+            {channel.route_type === 'openai_response' && (
+                <CompactModeSelect
+                    value={form.compact_mode}
+                    onChange={(compact_mode) => onSettingsChange(channel.channel_id, { ...form, compact_mode })}
+                    disabled={pending}
+                />
+            )}
             <label className="grid gap-2 text-sm">
                 <span className="font-medium">{t('siteChannel.advanced.paramOverride')}</span>
                 <textarea
                     value={form.param_override}
-                    onChange={(event) => onParamChange(channel.channel_id, event.target.value)}
+                    onChange={(event) => onSettingsChange(channel.channel_id, { ...form, param_override: event.target.value })}
                     placeholder={t('siteChannel.advanced.paramOverridePlaceholder')}
                     disabled={pending}
                     className="min-h-40 rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

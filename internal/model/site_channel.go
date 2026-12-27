@@ -72,6 +72,7 @@ type SiteProjectedChannelSettings struct {
 	AutoGroup      AutoGroupType      `json:"auto_group"`
 	EffectiveGroup AutoGroupType      `json:"effective_auto_group"`
 	ParamOverride  string             `json:"param_override"`
+	CompactMode    string             `json:"compact_mode"`
 	GlobalOverride bool               `json:"global_override"`
 }
 
@@ -131,6 +132,7 @@ type SiteProjectedChannelSettingsUpdateRequest struct {
 	ChannelID     int           `json:"channel_id" binding:"required"`
 	AutoGroup     AutoGroupType `json:"auto_group"`
 	ParamOverride string        `json:"param_override"`
+	CompactMode   *string       `json:"compact_mode,omitempty"`
 }
 
 type SiteManualModelAddRequest struct {

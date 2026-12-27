@@ -9,6 +9,7 @@ import (
 	"github.com/xuanli27/octopus/internal/helper"
 	"github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
+	"github.com/xuanli27/octopus/internal/relay"
 	"github.com/xuanli27/octopus/internal/server/middleware"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	"github.com/xuanli27/octopus/internal/server/router"
@@ -30,6 +31,7 @@ type testModelRequest struct {
 	ChannelID *int           `json:"channel_id,omitempty"`
 	Channel   *model.Channel `json:"channel,omitempty"`
 	Model     string         `json:"model" binding:"required"`
+	Mode      string         `json:"mode,omitempty"`
 	KeyIndex  int            `json:"key_index,omitempty"`
 	TimeoutMS int64          `json:"timeout_ms,omitempty"`
 }
@@ -59,6 +61,7 @@ func testChannelModel(c *gin.Context) {
 		channel = ch
 	} else {
 		channel = req.Channel
+		channel.ID = 0 // A draft must never update a saved channel's capability cache.
 	}
 
 	if req.KeyIndex < 0 || req.KeyIndex >= len(channel.Keys) {
@@ -86,7 +89,17 @@ func testChannelModel(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
-	result, err := helper.TestChannelModel(ctx, channel, req.Model, req.KeyIndex, timeout)
+	var result any
+	var err error
+	switch req.Mode {
+	case "", "normal":
+		result, err = helper.TestChannelModel(ctx, channel, req.Model, req.KeyIndex, timeout)
+	case "compact_direct", "compact_compatible":
+		result, err = relay.ProbeCompact(ctx, channel, req.Model, req.KeyIndex, req.Mode == "compact_compatible")
+	default:
+		resp.Error(c, http.StatusBadRequest, "unsupported model test mode")
+		return
+	}
 	if err != nil {
 		resp.Error(c, http.StatusBadRequest, err.Error())
 		return

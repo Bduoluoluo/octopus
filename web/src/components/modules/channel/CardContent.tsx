@@ -13,7 +13,7 @@ import {
     RefreshCw,
     ShieldAlert,
 } from 'lucide-react';
-import { useUpdateChannel, useDeleteChannel, type Channel, type UpdateChannelRequest } from '@/api/endpoints/channel';
+import { ChannelType, useUpdateChannel, useDeleteChannel, type Channel, type UpdateChannelRequest } from '@/api/endpoints/channel';
 import {
     MorphingDialogTitle,
     MorphingDialogDescription,
@@ -47,6 +47,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         base_urls: channel.base_urls?.length ? channel.base_urls : [{ url: '', delay: 0 }],
         custom_header: channel.custom_header ?? [],
         ws_mode: channel.ws_mode ?? 'inherit',
+        compact_mode: channel.compact_mode || 'auto',
         proxy_mode: channel.proxy_mode ?? 'direct',
         proxy_config_id: channel.proxy_config_id ?? null,
         param_override: channel.param_override ?? '',
@@ -82,6 +83,16 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
     const headersEqual = (a: Channel['custom_header'] | undefined, b: Channel['custom_header'] | undefined) =>
         JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
+    // Only attribute a probe to the saved channel when it still tests that channel's configuration.
+    const canTestSaved = formData.type === channel.type &&
+        formData.model === channel.model && formData.custom_model === channel.custom_model &&
+        formData.proxy_mode === channel.proxy_mode && formData.proxy_config_id === (channel.proxy_config_id ?? null) &&
+        formData.param_override === (channel.param_override ?? '') && formData.prompt_suffix === (channel.prompt_suffix ?? '') &&
+        baseUrlsEqual(formData.base_urls, channel.base_urls) &&
+        headersEqual(formData.custom_header.filter((h) => h.header_key.trim()), channel.custom_header) &&
+        formData.keys.length === channel.keys.length &&
+        formData.keys.every((key, i) => key.id === channel.keys[i].id && key.channel_key === channel.keys[i].channel_key);
+
     const handleUpdate = (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         const req: UpdateChannelRequest = { id: channel.id };
@@ -113,6 +124,9 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         if (formData.cache_ratio_max !== (channel.cache_ratio_max ?? 0)) req.cache_ratio_max = formData.cache_ratio_max;
         if (formData.auto_group !== channel.auto_group) req.auto_group = formData.auto_group;
         if ((formData.ws_mode ?? 'inherit') !== (channel.ws_mode ?? 'inherit')) req.ws_mode = formData.ws_mode;
+        if (formData.type === ChannelType.OpenAIResponse && formData.compact_mode !== (channel.compact_mode || 'auto')) {
+            req.compact_mode = formData.compact_mode;
+        }
 
         if (!headersEqual(formData.custom_header, channel.custom_header)) {
             req.custom_header = (formData.custom_header ?? [])
@@ -568,6 +582,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
                         <TabsContent value="editing">
                             <ChannelForm
                                 formData={formData}
+                                savedChannel={canTestSaved ? channel : undefined}
                                 onFormDataChange={setFormData}
                                 onSubmit={handleUpdate}
                                 isPending={updateChannel.isPending}
