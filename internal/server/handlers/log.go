@@ -300,6 +300,10 @@ func streamLog(c *gin.Context) {
 			if !ok {
 				return
 			}
+			// Visibility may have changed while the event was in the subscriber queue.
+			if op.ChannelLogsHidden(log.ChannelId) {
+				continue
+			}
 			data, err := json.Marshal(log)
 			if err != nil {
 				continue

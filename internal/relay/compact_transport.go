@@ -11,20 +11,13 @@ import (
 
 	"github.com/xuanli27/octopus/internal/helper"
 	"github.com/xuanli27/octopus/internal/model"
-	"github.com/xuanli27/octopus/internal/protocol/shared"
 )
 
-// A model test explicitly chooses its path and bypasses the production cache.
-// Scope encrypted summaries to the downstream key and public model, never to
-// a particular upstream channel (which may change between turns).
 type compactCall struct {
-	apiKeyID int
-	model    string
-	mode     string
-	v2       bool
-	probe    bool
-	attempt  *relayAttempt
-	trace    *compactTrace
+	v2      bool
+	probe   bool
+	attempt *relayAttempt
+	trace   *compactTrace
 }
 
 func (call compactCall) prepare(ctx context.Context, channel *model.Channel, key string, body []byte, headers http.Header) (*http.Request, error) {
@@ -59,76 +52,20 @@ func (call compactCall) run(ctx context.Context, channel *model.Channel, key str
 	if err != nil {
 		return compactResult{}, err
 	}
-	var cfg struct{ Model string }
-	if err := json.Unmarshal(sent, &cfg); err != nil {
-		return compactResult{}, err
+	if call.v2 {
+		req.Header.Set("Accept", "text/event-stream")
+		const beta = "X-Codex-Beta-Features"
+		req.Header.Set(beta, mergeBetaHeader(req.Header.Get(beta), "remote_compaction_v2"))
 	}
-	cacheKey := compactCacheKey{channel.ID, cfg.Model, call.v2}
-	fingerprint := compactFingerprint(channel)
-	auto := call.mode == "" || call.mode == model.CompactModeAuto
-	var summaryReason string
-	switch {
-	case call.mode == model.CompactModeCompatible:
-		summaryReason = "configured"
-	case auto && cacheKey.unsupported(fingerprint):
-		summaryReason = "cached_unsupported"
-	default:
-		if call.v2 {
-			req.Header.Set("Accept", "text/event-stream")
-			const beta = "X-Codex-Beta-Features"
-			req.Header.Set(beta, mergeBetaHeader(req.Header.Get(beta), "remote_compaction_v2"))
-		}
-		result := compactResult{sent: sent, cacheKey: cacheKey}
-		err = call.send(&result, channel, req, "")
-		if err == nil {
-			if auto {
-				cacheKey.remember(fingerprint, true)
-			}
-			return result, nil
-		}
-		if ctx.Err() != nil || !compactUnsupported(result.status, err, call.v2) {
-			return result, err
-		}
-		if auto || call.probe {
-			cacheKey.remember(fingerprint, false)
-		}
-		if !auto {
-			return result, err
-		}
-		summaryReason = "unsupported"
-		if errors.Is(err, errNoCompaction) {
-			summaryReason = "no_compaction"
-		}
-	}
-
-	// Convert only before emitting any response content. Use the same
-	// destination, mapped model, credentials and single application of suffix.
-	summary, err := compactSummaryRequest(sent)
-	if err != nil {
-		return compactResult{summary: true}, err
-	}
-	fallback := req.Clone(ctx)
-	fallback.URL.Path = strings.TrimSuffix(fallback.URL.Path, "/compact")
-	fallback.Header.Set("Accept", "text/event-stream")
-	const beta = "X-Codex-Beta-Features"
-	features := strings.Split(fallback.Header.Get(beta), ",")
-	fallback.Header.Del(beta)
-	for _, feature := range features {
-		feature = strings.TrimSpace(feature)
-		if feature != "" && feature != "remote_compaction_v2" {
-			fallback.Header.Set(beta, mergeBetaHeader(fallback.Header.Get(beta), feature))
-		}
-	}
-	shared.SetRequestBody(fallback, summary)
-	result := compactResult{sent: summary, summary: true}
-	err = call.send(&result, channel, fallback, summaryReason)
+	result := compactResult{sent: sent}
+	err = call.send(&result, channel, req)
 	return result, err
 }
 
 var errNoCompaction = errors.New("completed response contained no usable compaction item")
 
-func (call compactCall) send(r *compactResult, channel *model.Channel, req *http.Request, reason string) error {
-	call.trace.beginCall(r.path(), reason)
+func (call compactCall) send(r *compactResult, channel *model.Channel, req *http.Request) error {
+	call.trace.beginCall()
 	var response *http.Response
 	var err error
 	if call.attempt != nil {
@@ -149,8 +86,7 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 		}
 		return fmt.Errorf("upstream error: %d: %s", r.status, r.body)
 	}
-	switch {
-	case r.summary || call.v2:
+	if call.v2 {
 		// An ordinary answer, a partial stream and an actual compaction
 		// can all start with HTTP 200. Inspect the complete result first.
 		output, err := readCompactOutput(response, func() {
@@ -167,11 +103,7 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 		}
 		call.attempt.stopFirstTokenTimer()
 		call.trace.completed(len(output.Output) > 0)
-		if r.summary {
-			if err := output.wrapSummary(call); err != nil {
-				return err
-			}
-		} else if err := output.validateNative(call.probe); err != nil {
+		if err := output.validateNative(call.probe); err != nil {
 			return err
 		}
 		r.body, err = json.Marshal(output.responsesCompactResponse)
@@ -181,7 +113,7 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 		r.header.Del("Content-Encoding")
 		r.header.Del("ETag")
 		r.header.Set("Content-Type", "application/json")
-	default:
+	} else {
 		r.body, err = io.ReadAll(response.Body)
 		if err != nil {
 			return err
@@ -194,14 +126,11 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 	if err := json.Unmarshal(r.body, &r.compact); err != nil {
 		return fmt.Errorf("invalid compact response: %w", err)
 	}
-	if !call.v2 && !r.summary {
+	if !call.v2 {
 		call.trace.completed(len(r.compact.Output) > 0)
-	}
-	if !call.v2 && !r.summary && !r.compact.hasCompaction() {
-		if (r.compact.Object == "response" || r.compact.Object == "response.compaction") && r.compact.Output != nil {
+		if !r.compact.hasCompaction() {
 			return errNoCompaction
 		}
-		return fmt.Errorf("%w: missing compaction item", ErrEmptyUpstreamResponse)
 	}
 	return nil
 }

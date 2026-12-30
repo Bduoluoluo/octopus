@@ -866,21 +866,11 @@
       "modeLabel": "測試方式",
       "mode": {
         "normal": "一般呼叫",
-        "compact_direct": "遠端壓縮 · 直測",
-        "compact_compatible": "遠端壓縮 · 相容"
+        "compact_direct": "遠端壓縮 · 直測"
       },
-      "hintMode": {
-        "compact_direct": "透過 /responses 的 compaction_trigger 直接測試原生 V2 壓縮。",
-        "compact_compatible": "略過原生壓縮，強制使用 /responses 產生上下文摘要。"
-      },
-      "path": {
-        "native": "原生 V2 壓縮",
-        "summary": "相容摘要"
-      },
-      "verified": "續聊驗證通過",
-      "verifyHint": "壓縮後，僅使用壓縮結果繼續對話，檢查模型能否複述隨機驗證碼。每個模型最多呼叫兩次，共用逾時限制，可能產生額外費用。",
-      "cacheHint": "直測會更新已儲存渠道中該模型的 V2 支援狀態。",
-      "missingPath": "伺服器未依選定方式完成壓縮，請檢查 Octopus 版本。",
+      "compactHint": "每個模型只傳送一次原生 V2 壓縮請求，檢查是否回傳有效壓縮項目。",
+      "compactSuccess": "壓縮成功",
+      "missingPath": "伺服器未確認原生 V2 壓縮，請檢查 Octopus 版本。",
       "timeoutLabel": "單次逾時：",
       "keyLabel": "測試 Key",
       "modelCount": "{total} 個模型（上游 {sync} + 自訂 {custom}）",
@@ -899,6 +889,7 @@
     "loadFailed": "供應源載入失敗：{message}",
     "empty": "暫無符合條件的供應源",
     "card": {
+      "logsHidden": "日誌已隱藏",
       "requestCount": "請求次數",
       "totalCost": "總成本",
       "toast": {
@@ -907,6 +898,8 @@
       }
     },
     "detail": {
+      "logsHidden": "已隱藏此渠道的日誌",
+      "logsVisible": "已恢復顯示此渠道的日誌",
       "title": {
         "edit": "編輯供應源",
         "view": "供應源詳情"
@@ -994,19 +987,6 @@
       "autoGroupFuzzy": "模糊比對",
       "autoGroupExact": "準確比對",
       "autoGroupRegex": "正規比對",
-      "compact": {
-        "label": "遠端壓縮模式",
-        "mode": {
-          "auto": "自動",
-          "native": "強制原生",
-          "compatible": "強制相容"
-        },
-        "hint": {
-          "auto": "優先使用原生壓縮。上游不支援時改用摘要，依渠道、模型和壓縮介面快取偵測結果 24 小時。",
-          "native": "僅使用上游原生壓縮。上游不支援時回傳錯誤。",
-          "compatible": "略過原生壓縮，使用同一上游模型產生可繼續對話的文字摘要。"
-        }
-      },
       "wsMode": "Responses WS 模式",
       "wsModeInherit": "跟隨全域",
       "wsModePassthrough": "直通",
@@ -1015,6 +995,8 @@
       "matchRegex": "匹配正規",
       "matchRegexPlaceholder": "可選：用於匹配請求模型名稱的正規表示式",
       "remark": "備註",
+      "hideLogs": "隱藏日誌",
+      "hideLogsHint": "在「流量」中隱藏最終由此渠道處理的歷史和新日誌。關閉後恢復顯示仍保留的日誌。其他渠道的日誌仍會顯示完整嘗試記錄。",
       "skipHealthProbe": "跳過測活",
       "cacheRatio": "自訂快取百分比",
       "cacheRatioHint": "每次請求在區間內隨機取一個比例（0–100%），覆寫回傳的快取讀取數量；上下限相同則使用固定比例。同步影響本地用量及費用統計，不改變上游實際快取或收費。已有快取寫入數量保留，快取讀取不會占用這部分。關閉時保留上游用量。",
@@ -1040,7 +1022,7 @@
     },
     "advanced": {
       "title": "站點供應源進階設定",
-      "description": "設定上游分組 {group} 下各投影渠道的參數覆蓋和遠端壓縮。自動分組請在「模型組」中設定，自訂 Header 請在站點設定中配置。",
+      "description": "設定上游分組 {group} 下各投影渠道的參數覆蓋。自動分組請在「模型組」中設定，自訂 Header 請在站點設定中配置。",
       "channelList": "投影供應源",
       "empty": "目前分組暫無投影供應源",
       "paramOverride": "參數覆蓋 JSON",

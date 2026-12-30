@@ -157,11 +157,6 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		if !outbound.IsSupported(channel.Type) && !outbound.IsRetired(channel.Type) {
 			return nil, fmt.Errorf("%w in backup: %d", model.ErrUnsupportedChannelType, channel.Type)
 		}
-		if channel.CompactMode != "" {
-			if err := model.ValidateCompactMode(channel.CompactMode); err != nil {
-				return nil, fmt.Errorf("import channels: %w", err)
-			}
-		}
 	}
 
 	conn := db.GetDB().WithContext(ctx)

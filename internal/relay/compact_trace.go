@@ -40,13 +40,13 @@ func (t *compactTrace) offset(at time.Time) *int64 {
 	return &ms
 }
 
-func (t *compactTrace) beginCall(path, reason string) {
+func (t *compactTrace) beginCall() {
 	if t == nil { // Capability probes have no relay log.
 		return
 	}
 	t.Stage = "waiting_for_headers"
 	t.Calls = append(t.Calls, model.CompactUpstreamCall{
-		Path: path, Reason: reason, StartedMS: time.Since(t.start).Milliseconds(),
+		Path: compactPathNative, StartedMS: time.Since(t.start).Milliseconds(),
 	})
 }
 

@@ -64,7 +64,7 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	call := compactCall{apiKeyID: ra.apiKeyID, model: ra.requestModel, mode: ra.channel.CompactMode, v2: true, attempt: ra, trace: ra.metrics.compact}
+	call := compactCall{v2: true, attempt: ra, trace: ra.metrics.compact}
 	// The heartbeat owns the writer throughout the buffered exchange. A
 	// failed heartbeat should interrupt even a stalled upstream read.
 	if ra.heartbeat != nil {
@@ -110,7 +110,7 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 	w := ra.getStreamWriter()
 	if !w.Written() {
 		copyProxyResponseHeaders(w.Header(), result.header)
-		w.Header().Set("X-Octopus-Compact-Path", result.path())
+		w.Header().Set("X-Octopus-Compact-Path", compactPathNative)
 		w.Header().Set("Content-Type", "application/json")
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -157,15 +157,4 @@ func compactWireResponse(compact responsesCompactResponse, stream bool) ([]byte,
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-func restoreHTTPCompactInput(body []byte, keyID int) ([]byte, error) {
-	if !mayContainCompactEnvelope(body) {
-		return body, nil
-	}
-	var hdr struct{ Model string }
-	if err := json.Unmarshal(body, &hdr); err != nil {
-		return nil, err
-	}
-	return restoreCompactInput(body, keyID, hdr.Model)
 }

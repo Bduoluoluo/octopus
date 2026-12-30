@@ -6,27 +6,28 @@ import (
 	"github.com/xuanli27/octopus/internal/model"
 )
 
-func TestMigrateChannelCompactMode(t *testing.T) {
+func TestRetiredCompactModeMigration(t *testing.T) {
 	conn := openMigrationTestDB(t)
-	if err := conn.Exec(`CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT)`).Error; err != nil {
+	if err := conn.AutoMigrate(&model.Channel{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Exec(`INSERT INTO channels (id, name) VALUES (7, 'legacy')`).Error; err != nil {
+	if conn.Migrator().HasColumn(&model.Channel{}, "compact_mode") {
+		t.Fatal("fresh databases should not contain a compaction mode")
+	}
+	if err := conn.Exec("ALTER TABLE channels ADD COLUMN compact_mode TEXT NOT NULL DEFAULT 'auto'").Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"auto", "native"} {
-		if err := migrateChannelCompactMode(conn); err != nil {
-			t.Fatal(err)
-		}
-		var channel model.Channel
-		if err := conn.First(&channel, 7).Error; err != nil {
-			t.Fatal(err)
-		}
-		if channel.Name != "legacy" || channel.CompactMode != want {
-			t.Fatalf("expected legacy channel with mode %s, got %+v", want, channel)
-		}
-		if err := conn.Model(&channel).Update("compact_mode", "native").Error; err != nil {
-			t.Fatal(err)
-		}
+	if err := conn.Exec("INSERT INTO channels (id, name, compact_mode) VALUES (7, 'legacy', 'compatible')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.AutoMigrate(&model.Channel{}); err != nil {
+		t.Fatal(err)
+	}
+	var legacy struct{ Name, CompactMode string }
+	if err := conn.Table("channels").Where("id = ?", 7).Take(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Name != "legacy" || legacy.CompactMode != "compatible" {
+		t.Fatalf("existing channel data changed: %+v", legacy)
 	}
 }

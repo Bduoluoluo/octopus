@@ -18,8 +18,7 @@ import { toast } from '@/components/common/Toast';
 
 type TestStatus = 'idle' | 'testing' | 'ok' | 'client_error' | 'server_error' | 'network_error';
 
-const compactModes = ['compact_direct', 'compact_compatible'] as const;
-const testModes = ['normal', ...compactModes] as const;
+const testModes = ['normal', 'compact_direct'] as const;
 
 type ModelTestState = Partial<TestModelResult> & {
     status: TestStatus;
@@ -150,9 +149,7 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
     const toState = (r: TestModelResult): ModelTestState => {
         let status: TestStatus;
         const success = r.status_code >= 200 && r.status_code < 300 && !r.error;
-        // Do not count a normal model test or native pass-through as a successful compatibility test.
-        const expected = mode === 'compact_direct' ? 'native' : 'summary';
-        if (success && mode !== 'normal' && r.compact_path !== expected) {
+        if (success && mode === 'compact_direct' && r.compact_path !== 'native') {
             return { status: 'client_error', error: t('missingPath'), status_code: r.status_code, delay_ms: r.delay_ms };
         }
         if (success) status = 'ok';
@@ -179,7 +176,7 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
             const next = toState(r);
             updateResult(model, next);
             if (next.status === 'ok') {
-                const message = next.compact_path ? t(`path.${next.compact_path}`) : next.output || t('successNoOutput');
+                const message = mode === 'compact_direct' ? t('compactSuccess') : next.output || t('successNoOutput');
                 toast.success(message, { description: model });
             } else {
                 notifyFailure(model, next);
@@ -271,14 +268,14 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
         );
     };
 
-    const renderCompactResult = (testMode: typeof compactModes[number], state?: ModelTestState) => {
+    const renderCompactResult = (state?: ModelTestState) => {
         if (!state) return null;
         return (
-            <div key={testMode} className="min-w-0 basis-full space-y-1 border-t border-border/50 py-1 text-xs">
+            <div className="min-w-0 basis-full space-y-1 border-t border-border/50 py-1 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
                     {renderDot(state)}
-                    <span className="font-medium">{t(`mode.${testMode}`)}</span>
-                    {state.status === 'ok' && <span className="text-emerald-700 dark:text-emerald-400">{t('verified')}</span>}
+                    <span className="font-medium">{t('mode.compact_direct')}</span>
+                    {state.status === 'ok' && <span className="text-emerald-700 dark:text-emerald-400">{t('compactSuccess')}</span>}
                     <div className="ml-auto flex items-center gap-1.5">
                         {renderStatusChip(state)}
                         {renderDelay(state)}
@@ -329,11 +326,8 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                             </button>
                         ))}
                     </div>
-                    {mode !== 'normal' && (
-                        <p className="text-muted-foreground">
-                            {t(`hintMode.${mode}`)} {t('verifyHint')}
-                            {mode === 'compact_direct' && channel && <> {t('cacheHint')}</>}
-                        </p>
+                    {mode === 'compact_direct' && (
+                        <p className="text-muted-foreground">{t('compactHint')}</p>
                     )}
                 </div>
             )}
@@ -406,7 +400,7 @@ export function TestPanel({ channel, formData }: TestPanelProps) {
                                         {renderStatusChip(state)}
                                     </>
                                 )}
-                                {mode !== 'normal' && compactModes.map((item) => renderCompactResult(item, modelResults?.[item]))}
+                                {mode === 'compact_direct' && renderCompactResult(state)}
                             </div>
                         );
                     })

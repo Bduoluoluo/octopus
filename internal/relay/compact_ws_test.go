@@ -21,6 +21,7 @@ import (
 )
 
 func TestCompactV2WebSocketReplay(t *testing.T) {
+	const checkpoint = `{"type":"compaction","id":"cmp_1","encrypted_content":"octopus.compact.v1.QUJD"}`
 	var calls atomic.Int32
 	ch := setupCompactV2(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -28,7 +29,6 @@ func TestCompactV2WebSocketReplay(t *testing.T) {
 			return
 		} // optional upstream WebSocket warmup
 		data, _ := io.ReadAll(r.Body)
-		assert.NotContains(t, string(data), compactEnvelopePrefix)
 		assert.NotContains(t, string(data), "previous_response_id")
 		switch calls.Add(1) {
 		case 1:
@@ -36,13 +36,11 @@ func TestCompactV2WebSocketReplay(t *testing.T) {
 		case 2:
 			assert.Contains(t, string(data), "notebook is blue")
 			assert.Contains(t, string(data), "compaction_trigger")
-			http.Error(w, "unsupported compaction_trigger", 400)
+			writeCompactV2Events(w, checkpoint)
 			return
 		case 3:
-			assert.Contains(t, string(data), "notebook is blue")
 			assert.NotContains(t, string(data), "compaction_trigger")
-		case 4:
-			assert.Contains(t, string(data), "Notebook color: blue.")
+			assert.Contains(t, string(data), "octopus.compact.v1.QUJD")
 			assert.NotContains(t, string(data), "notebook is blue")
 			assert.Contains(t, string(data), "Which color?")
 		default:
@@ -88,8 +86,8 @@ func TestCompactV2WebSocketReplay(t *testing.T) {
 	require.Zero(t, calls.Load())
 	send(`"input":[{"role":"user","content":"The notebook is blue."}]`)
 	item := send(`"previous_response_id":"resp_1","input":[{"type":"compaction_trigger"}]`)
-	require.Contains(t, string(item), compactEnvelopePrefix)
+	require.JSONEq(t, checkpoint, string(item))
 	send(fmt.Sprintf(`"input":[%s,{"role":"user","content":"Which color?"}]`, item))
-	require.EqualValues(t, 4, calls.Load())
+	require.EqualValues(t, 3, calls.Load())
 	require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
 }

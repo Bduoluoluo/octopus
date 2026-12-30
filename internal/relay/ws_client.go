@@ -144,16 +144,7 @@ func processWSResponseCreate(
 	// Remove WS-only fields
 	delete(reqBody, "type")
 	requestModel := strings.TrimSpace(extractWSRequestModel(reqBody))
-	restored, err := restoreCompactFields(reqBody, apiKeyID, requestModel)
-	if err != nil {
-		writeWSError(ctx, conn, 400, "invalid_request", err.Error())
-		return conversationState
-	}
-	if restored {
-		delete(history, requestModel)
-		conversationState = nil
-	}
-	allowStoredRestore := !restored && wsRequestExplicitlyRequestsContinuation(reqBody)
+	allowStoredRestore := wsRequestExplicitlyRequestsContinuation(reqBody)
 	requestedPreviousResponseID := ""
 	if raw, ok := reqBody["previous_response_id"]; ok && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &requestedPreviousResponseID)
@@ -218,7 +209,7 @@ func processWSResponseCreate(
 		writeWSError(ctx, conn, 400, "invalid_request", err.Error())
 		return conversationState
 	}
-	continuationRequested := !restored && (allowStoredRestore || requestContainsToolOutputs(originalRequest))
+	continuationRequested := allowStoredRestore || requestContainsToolOutputs(originalRequest)
 	if !continuationRequested {
 		delete(history, requestModel)
 		conversationState = nil

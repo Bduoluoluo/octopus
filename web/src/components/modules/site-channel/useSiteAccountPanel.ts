@@ -466,7 +466,6 @@ export function useSiteAccountPanel({
         group.projected_channels.forEach((channel) => {
             form[channel.channel_id] = {
                 param_override: channel.param_override ?? '',
-                compact_mode: channel.compact_mode,
             };
         });
         setEditingAdvancedGroup(group);
@@ -570,7 +569,6 @@ export function useSiteAccountPanel({
             channel_id: channel.channel_id,
             auto_group: channel.auto_group,
             param_override: advancedForm[channel.channel_id]?.param_override?.trim() ?? '',
-            compact_mode: channel.route_type === 'openai_response' ? advancedForm[channel.channel_id]?.compact_mode : undefined,
         }));
         advancedMutation.mutate(payload, {
             onSuccess: () => {

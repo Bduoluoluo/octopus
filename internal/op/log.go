@@ -106,6 +106,9 @@ func notifySubscribers(relayLog model.RelayLog) {
 	relayLogSubscribersLock.RLock()
 	defer relayLogSubscribersLock.RUnlock()
 
+	if len(relayLogSubscribers) == 0 || ChannelLogsHidden(relayLog.ChannelId) {
+		return
+	}
 	for ch, includeContent := range relayLogSubscribers {
 		item := relayLog
 		if !includeContent {
@@ -832,15 +835,25 @@ func appendDedupedByID(logs []model.RelayLog, cachedSource []model.RelayLog, dbL
 	return logs
 }
 
+// ChannelLogsHidden checks the final channel only. Earlier attempts stay
+// attached to visible requests even when one of those channels is hidden.
+func ChannelLogsHidden(channelID int) bool {
+	channel, ok := channelCache.Get(channelID)
+	return ok && channel.HideLogs
+}
+
+func visibleRelayLogs(query *gorm.DB) *gorm.DB {
+	hidden := db.GetDB().Model(&model.Channel{}).Select("id").Where("hide_logs = ?", true)
+	return query.Where("channel_id IS NULL OR channel_id NOT IN (?)", hidden)
+}
+
 func RelayLogGet(ctx context.Context, id int64) (*model.RelayLog, error) {
-	if item, ok := relayLogFindPending(id); ok {
-		return &item, nil
-	}
-	if item, ok := relayLogFindRecent(id); ok {
-		return &item, nil
-	}
-	var entry model.RelayLog
-	if err := db.GetDB().WithContext(ctx).First(&entry, "id = ?", id).Error; err != nil {
+	entry, ok := relayLogFindCached(id)
+	if ok {
+		if ChannelLogsHidden(entry.ChannelId) {
+			return nil, gorm.ErrRecordNotFound
+		}
+	} else if err := visibleRelayLogs(db.GetDB().WithContext(ctx)).First(&entry, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -887,6 +900,13 @@ func relayLogCollectRecent(filter RelayLogListFilter, channelSet map[int]struct{
 	return result
 }
 
+func relayLogFindCached(id int64) (model.RelayLog, bool) {
+	if item, ok := relayLogFindPending(id); ok {
+		return item, true
+	}
+	return relayLogFindRecent(id)
+}
+
 func relayLogFindPending(id int64) (model.RelayLog, bool) {
 	relayLogPendingLock.Lock()
 	defer relayLogPendingLock.Unlock()
@@ -922,7 +942,7 @@ func relayLogMatchesFilter(relayLog model.RelayLog, filter RelayLogListFilter, c
 	if filter.EndTime != nil && relayLog.Time > int64(*filter.EndTime) {
 		return false
 	}
-	if len(channelSet) > 0 && !logMatchesChannels(relayLog, channelSet) {
+	if ChannelLogsHidden(relayLog.ChannelId) || (len(channelSet) > 0 && !logMatchesChannels(relayLog, channelSet)) {
 		return false
 	}
 	if filter.Status == RelayLogStatusSuccess && !relayLog.Success {
@@ -938,6 +958,7 @@ func relayLogMatchesFilter(relayLog model.RelayLog, filter RelayLogListFilter, c
 }
 
 func applyRelayLogDBFilters(query *gorm.DB, filter RelayLogListFilter) *gorm.DB {
+	query = visibleRelayLogs(query)
 	if filter.StartTime != nil {
 		query = query.Where("time >= ?", *filter.StartTime)
 	}

@@ -91,6 +91,15 @@ func TestHTTPReplayPreservesBranchesAcrossEviction(t *testing.T) {
 	setupRelayTestDB(t)
 	resetResponsesReplayStore()
 	defer resetResponsesReplayStore()
+	previousLimit, err := op.SettingGetInt(model.SettingKeyResponsesReplayMaxMB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := op.SettingSetInt(model.SettingKeyResponsesReplayMaxMB, previousLimit); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := op.SettingSetInt(model.SettingKeyResponsesReplayMaxMB, 1); err != nil {
 		t.Fatal(err)
 	}

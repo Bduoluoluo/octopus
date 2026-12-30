@@ -509,13 +509,6 @@ func parseRequest(inboundType inbound.InboundType, c *gin.Context, reader *relay
 		return nil, nil, nil, err
 	}
 
-	if inboundType == inbound.InboundTypeOpenAIResponse {
-		body, err = restoreHTTPCompactInput(body, c.GetInt("api_key_id"))
-		if err != nil {
-			resp.Error(c, http.StatusBadRequest, err.Error())
-			return nil, nil, nil, err
-		}
-	}
 	inAdapter := inbound.Get(inboundType)
 	internalRequest, err := inAdapter.TransformRequest(c.Request.Context(), body)
 	if err != nil {

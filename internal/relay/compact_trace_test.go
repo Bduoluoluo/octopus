@@ -95,7 +95,7 @@ func TestCompactLongWaitDoesNotCountHeartbeatsAsOutput(t *testing.T) {
 		defer hb.Stop()
 		metrics.startCompact(true, "http_sse", hb)
 		trace := metrics.compact
-		trace.beginCall("native", "")
+		trace.beginCall()
 		trace.headers(200)
 		ra := &relayAttempt{relayRequest: &relayRequest{internalRequest: req}, firstTokenTimeOutSec: 130}
 		upstream := ra.attachFirstTokenBudget(c.Request.WithContext(hb.ctx))

@@ -6,11 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -112,129 +111,114 @@ func TestCompactV2RequiresActualTrigger(t *testing.T) {
 	response := postCompactV2(`{"model":"compact-v2","stream":true,"input":[{"role":"user","content":"What is a compaction_trigger?"}]}`)
 	require.Equal(t, 200, response.Code)
 	require.Contains(t, response.Body.String(), "Notebook color: blue.")
-	require.NotContains(t, response.Body.String(), compactEnvelopePrefix)
+	require.NotContains(t, response.Body.String(), "encrypted_content")
 	require.EqualValues(t, 1, calls.Load())
 }
 
-func TestCompactV2SummaryRoundTrip(t *testing.T) {
-	for _, reason := range []string{"unsupported", "ignored", "empty completed response"} {
-		t.Run(reason, func(t *testing.T) {
+func TestCompactV2NoSummaryFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"unsupported", http.StatusBadRequest},
+		{"ignored", http.StatusBadGateway},
+		{"empty completed response", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			setupCompactV2(t, func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
+				calls.Add(1)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
 				assert.Equal(t, "/v1/responses", r.URL.Path)
 				assert.Equal(t, "Bearer source", r.Header.Get("Authorization"))
 				assert.Contains(t, string(body), "gpt-4o-mini")
+				assert.Contains(t, string(body), "compaction_trigger")
+				assert.Contains(t, string(body), "Use English.")
 				beta := r.Header.Get("X-Codex-Beta-Features")
-				switch calls.Add(1) {
-				case 1:
-					assert.Contains(t, string(body), "compaction_trigger")
-					assert.Equal(t, 1, strings.Count(beta, "remote_compaction_v2"))
-					if reason == "unsupported" {
-						http.Error(w, `{"error":{"message":"unknown variant compaction_trigger"}}`, 400)
-					} else if reason == "empty completed response" {
-						w.Header().Set("Content-Type", "text/event-stream")
-						io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_ignored","status":"completed","output":[]}}`+"\n\n")
-					} else {
-						writeCompactV2Events(w, `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"wrong answer"}]}`)
-					}
-				case 2:
-					assert.NotContains(t, string(body), "compaction_trigger")
-					assert.Contains(t, string(body), "Remember the notebook")
-					assert.Contains(t, string(body), "Use English.")
-					assert.Contains(t, beta, "other")
-					assert.NotContains(t, beta, "remote_compaction_v2")
-					writeCompactV2Events(w, compactV2Answer)
-				case 3:
-					assert.NotContains(t, string(body), "previous_response_id")
-					assert.NotContains(t, string(body), "encrypted_content")
-					assert.Contains(t, string(body), "Notebook color: blue.")
-					assert.Contains(t, string(body), "What color?")
-					writeCompactV2Events(w, compactV2Answer)
+				assert.Equal(t, 1, strings.Count(beta, "remote_compaction_v2"))
+				assert.Contains(t, beta, "other")
+				switch tc.name {
+				case "unsupported":
+					http.Error(w, `{"error":{"message":"unknown variant compaction_trigger"}}`, 400)
+				case "empty completed response":
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_ignored","status":"completed","output":[]}}`+"\n\n")
 				default:
-					t.Errorf("unexpected call: %s", body)
-					w.WriteHeader(500)
+					writeCompactV2Events(w, compactV2Answer)
 				}
 			})
 			nextLog := subscribeCompactLog(t)
-			response := postCompactV2(compactV2Request)
-			item := readCompactV2Item(t, response)
-			trace := nextLog().Compact
-			require.Len(t, trace.Calls, 2)
-			require.Equal(t, "native", trace.Calls[0].Path)
-			require.Equal(t, "summary", trace.Calls[1].Path)
-			if reason == "unsupported" {
-				require.Equal(t, "unsupported", trace.Calls[1].Reason)
-				require.Nil(t, trace.Calls[0].CompletedMS)
-			} else {
-				require.Equal(t, "no_compaction", trace.Calls[1].Reason)
-				require.NotNil(t, trace.Calls[0].CompletedMS)
+			for attempt := 1; attempt <= 2; attempt++ {
+				response := postCompactV2(compactV2Request)
+				require.Equal(t, tc.want, response.Code, response.Body.String())
+				require.NotContains(t, response.Body.String(), "Notebook color:")
+				require.EqualValues(t, attempt, calls.Load())
+				entry := nextLog()
+				require.False(t, entry.Success)
+				require.Len(t, entry.Compact.Calls, 1)
+				require.Equal(t, "native", entry.Compact.Calls[0].Path)
+				require.Empty(t, entry.Compact.Calls[0].Reason)
+				if tc.name == "unsupported" {
+					require.Nil(t, entry.Compact.Calls[0].CompletedMS)
+				} else {
+					require.NotNil(t, entry.Compact.Calls[0].CompletedMS)
+				}
 			}
-			require.NotNil(t, trace.Calls[1].FirstOutputMS)
-			require.Contains(t, string(item), compactEnvelopePrefix)
-			require.NotContains(t, response.Body.String(), "wrong answer")
-			require.NotContains(t, response.Body.String(), "Notebook color:")
-			require.EqualValues(t, 2, calls.Load())
-			stats := op.StatsAPIKeyGet(42)
-			require.EqualValues(t, 1, stats.RequestSuccess)
-			require.EqualValues(t, 27, stats.InputToken)
-			require.EqualValues(t, 4, stats.OutputToken)
-
-			next := fmt.Sprintf(`{"model":"compact-v2","stream":true,"previous_response_id":"resp_1","input":[%s,{"role":"user","content":"What color?"}]}`, item)
-			replay := postCompactV2(next)
-			require.Equal(t, 200, replay.Code, replay.Body.String())
-			require.Contains(t, replay.Body.String(), "Notebook color: blue.")
-			require.EqualValues(t, 3, calls.Load())
+			_, err := os.Stat("data/compact.key")
+			require.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
 }
 
-func TestCompactV2ModesAndCapabilityCache(t *testing.T) {
-	var native, summary atomic.Int32
-	channel := setupCompactV2(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), "compaction_trigger") {
-			native.Add(1)
-			http.Error(w, "unsupported compaction_trigger", 400)
-			return
+func TestCompactV2ChainedGatewaysForwardOpaqueCheckpoint(t *testing.T) {
+	const checkpoint = `{"type":"compaction","id":"cmp_inner","encrypted_content":"octopus.compact.v1.QUJD","extra":9007199254740993}`
+	var calls atomic.Int32
+	outer := setupCompactV2(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer source", r.Header.Get("Authorization"))
+		inner, _ := gin.CreateTestContext(w)
+		inner.Set("api_key_id", 93)
+		inner.Request = r
+		Handler(inbound.InboundTypeOpenAIResponse, inner)
+	})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer provider-key", r.Header.Get("Authorization"))
+		var req responsesCompactRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.Equal(t, "gpt-4o-mini", req.Model)
+		switch calls.Add(1) {
+		case 1:
+			assert.Contains(t, string(req.Input), "compaction_trigger")
+			writeCompactV2Events(w, checkpoint)
+		case 2:
+			assert.JSONEq(t, fmt.Sprintf(`[%s,{"role":"user","content":"What color?"}]`, checkpoint), string(req.Input))
+			writeCompactV2Events(w, compactV2Answer)
+		default:
+			t.Error("unexpected upstream request")
+			w.WriteHeader(500)
 		}
-		summary.Add(1)
-		writeCompactV2Events(w, compactV2Answer)
-	})
-	run := func(status, wantNative, wantSummary int) {
-		t.Helper()
-		recorder := postCompactV2(compactV2Request)
-		require.Equal(t, status, recorder.Code, recorder.Body.String())
-		require.EqualValues(t, wantNative, native.Load())
-		require.EqualValues(t, wantSummary, summary.Load())
-	}
-	run(200, 1, 1)
-	run(200, 1, 2) // do not re-probe a known unsupported endpoint
-	suffix := " [suffix]"
-	_, err := op.ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, PromptSuffix: &suffix}, t.Context())
-	require.NoError(t, err)
-	run(200, 2, 3) // a changed channel must be checked again
-	mode := model.CompactModeCompatible
-	_, err = op.ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, CompactMode: &mode}, t.Context())
-	require.NoError(t, err)
-	run(200, 2, 4)
-	mode = model.CompactModeNative
-	_, err = op.ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, CompactMode: &mode}, t.Context())
-	require.NoError(t, err)
-	run(400, 3, 4)
-}
+	}))
+	defer provider.Close()
+	innerGroup := &model.Group{Name: outer.Model, Mode: model.GroupModeFailover}
+	require.NoError(t, op.GroupCreate(innerGroup, t.Context()))
+	addKeyFailoverChannel(t, innerGroup, provider.URL, 2, "provider-key")
 
-func TestCompactV2CapabilityExpires(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		key := compactCacheKey{channelID: 1, model: "expiry-test", v2: true}
-		fingerprint := compactFingerprint(&model.Channel{ID: 1})
-		key.remember(fingerprint, false)
-		unary := key
-		unary.v2 = false
-		require.False(t, unary.unsupported(fingerprint))
-		time.Sleep(24*time.Hour - time.Second)
-		require.True(t, key.unsupported(fingerprint))
-		time.Sleep(time.Second)
-		require.False(t, key.unsupported(fingerprint))
-	})
+	response := postCompactV2(compactV2Request)
+	item := readCompactV2Item(t, response)
+	require.JSONEq(t, checkpoint, string(item))
+	require.Equal(t, "native", response.Header().Get("X-Octopus-Compact-Path"))
+	stats := op.StatsAPIKeyGet(42)
+	require.EqualValues(t, 1, stats.RequestSuccess)
+	require.EqualValues(t, 27, stats.InputToken)
+	require.EqualValues(t, 4, stats.OutputToken)
+	require.EqualValues(t, 1, op.StatsAPIKeyGet(93).RequestSuccess)
+
+	next := fmt.Sprintf(`{"model":"compact-v2","stream":true,"input":[%s,{"role":"user","content":"What color?"}]}`, item)
+	replay := postCompactV2(next)
+	require.Equal(t, 200, replay.Code, replay.Body.String())
+	require.Contains(t, replay.Body.String(), "Notebook color: blue.")
+	require.EqualValues(t, 2, calls.Load())
+	require.EqualValues(t, 2, op.StatsAPIKeyGet(93).RequestSuccess)
+	_, err := os.Stat("data/compact.key")
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -57,18 +57,17 @@ func RelayLogSiteActionTargets(ctx context.Context, ids []int64) (map[int64]LogS
 		if id <= 0 {
 			continue
 		}
-		if item, ok := relayLogFindPending(id); ok {
-			logs = append(logs, relayLogLightCopy(item))
-		} else if item, ok := relayLogFindRecent(id); ok {
-			logs = append(logs, relayLogLightCopy(item))
-		} else {
+		item, ok := relayLogFindCached(id)
+		if !ok {
 			missing = append(missing, id)
+		} else if !ChannelLogsHidden(item.ChannelId) {
+			logs = append(logs, relayLogLightCopy(item))
 		}
 	}
 	if len(missing) > 0 {
 		// Actions need routing information only. Never fetch request or response content here.
 		var saved []model.RelayLog
-		if err := db.GetDB().WithContext(ctx).
+		if err := visibleRelayLogs(db.GetDB().WithContext(ctx)).
 			Select("id", "channel_id", "actual_model_name", "request_model_name", "attempts", "error").
 			Where("id IN ?", missing).Find(&saved).Error; err != nil {
 			return nil, err

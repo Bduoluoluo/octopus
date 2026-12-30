@@ -117,7 +117,7 @@ func createChannel(c *gin.Context) {
 		channel.ProxyConfigID = nil
 	}
 	if err := op.ChannelCreate(&channel, c.Request.Context()); err != nil {
-		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) || errors.Is(err, model.ErrInvalidCompactMode) {
+		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -144,7 +144,7 @@ func updateChannel(c *gin.Context) {
 	}
 	channel, err := op.ChannelUpdate(&req, c.Request.Context())
 	if err != nil {
-		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) || errors.Is(err, model.ErrInvalidCompactMode) {
+		if errors.Is(err, model.ErrInvalidCacheRatio) || errors.Is(err, model.ErrUnsupportedChannelType) {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -153,13 +153,15 @@ func updateChannel(c *gin.Context) {
 	}
 	stats := op.StatsChannelGet(channel.ID)
 	channel.Stats = &stats
-	updatedChannel := *channel
-	safe.Go("channel-update-postprocess", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		helper.ChannelBaseUrlDelayUpdate(&updatedChannel, ctx)
-		helper.ChannelAutoGroup(&updatedChannel, ctx)
-	})
+	if !req.OnlyLogVisibility() {
+		updatedChannel := *channel
+		safe.Go("channel-update-postprocess", func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			helper.ChannelBaseUrlDelayUpdate(&updatedChannel, ctx)
+			helper.ChannelAutoGroup(&updatedChannel, ctx)
+		})
+	}
 	resp.Success(c, channel)
 }
 

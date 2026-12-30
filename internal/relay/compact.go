@@ -70,11 +70,6 @@ func HandleResponsesCompact(c *gin.Context) {
 
 	requestModel := compactReq.Model
 	apiKeyID := c.GetInt("api_key_id")
-	body, err = restoreCompactInput(body, apiKeyID, requestModel)
-	if err != nil {
-		resp.Error(c, http.StatusBadRequest, err.Error())
-		return
-	}
 
 	group, err := op.GroupGetEnabledMap(requestModel, c.Request.Context())
 	if err != nil {
@@ -210,7 +205,7 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		span.End(dbmodel.AttemptFailed, 0, err.Error())
 		return 0, 0, fmt.Errorf("failed to set compact request model: %w", err)
 	}
-	call := compactCall{apiKeyID: metrics.APIKeyID, model: metrics.RequestModel, mode: channel.CompactMode, trace: metrics.compact}
+	call := compactCall{trace: metrics.compact}
 	result, err := call.run(c.Request.Context(), channel, usedKey.ChannelKey, bodyForChannel, c.Request.Header)
 	metrics.startTransportCount(result.sent, upstreamModel)
 	if err != nil {
@@ -224,7 +219,7 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 	}
 
 	copyProxyResponseHeaders(c.Writer.Header(), result.header)
-	c.Header("X-Octopus-Compact-Path", result.path())
+	c.Header("X-Octopus-Compact-Path", compactPathNative)
 	c.Writer.Header().Del("Content-Length")
 	c.Header("Content-Type", "application/json")
 	c.Status(result.status)
@@ -243,24 +238,14 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 	return result.status, 0, nil
 }
 
-// One key attempt may make two HTTP calls. Only the final call contributes
-// transport usage, retry policy and response headers to the relay.
+const compactPathNative = "native"
+
 type compactResult struct {
 	status  int
 	header  http.Header
 	sent    []byte
 	body    []byte
 	compact responsesCompactResponse
-
-	summary  bool
-	cacheKey compactCacheKey
-}
-
-func (r *compactResult) path() string {
-	if r.summary {
-		return "summary"
-	}
-	return "native"
 }
 
 func (r *compactResult) failureStatus(err error) int {

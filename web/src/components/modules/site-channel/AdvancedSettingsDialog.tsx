@@ -3,7 +3,6 @@
 import { useTranslations } from 'next-intl';
 import type { SiteChannelGroup, SiteProjectedChannelSettings } from '@/api/endpoints/site-channel';
 import { Button } from '@/components/ui/button';
-import { CompactModeSelect } from '@/components/modules/channel/CompactModeSelect';
 import {
     Dialog,
     DialogContent,
@@ -15,7 +14,7 @@ import {
 import { cn } from '@/lib/utils';
 import { routeTypeLabel } from './utils';
 
-export type AdvancedSettings = Pick<SiteProjectedChannelSettings, 'param_override' | 'compact_mode'>;
+export type AdvancedSettings = Pick<SiteProjectedChannelSettings, 'param_override'>;
 
 type Props = {
     group: SiteChannelGroup | null;
@@ -95,7 +94,6 @@ export function AdvancedSettingsDialog({
                                 channel={selected}
                                 form={form[selected.channel_id] ?? {
                                     param_override: selected.param_override ?? '',
-                                    compact_mode: selected.compact_mode,
                                 }}
                                 pending={pending}
                                 onSettingsChange={onSettingsChange}
@@ -142,13 +140,6 @@ function AdvancedChannelEditor({
                     </div>
                 </div>
             </div>
-            {channel.route_type === 'openai_response' && (
-                <CompactModeSelect
-                    value={form.compact_mode}
-                    onChange={(compact_mode) => onSettingsChange(channel.channel_id, { ...form, compact_mode })}
-                    disabled={pending}
-                />
-            )}
             <label className="grid gap-2 text-sm">
                 <span className="font-medium">{t('siteChannel.advanced.paramOverride')}</span>
                 <textarea

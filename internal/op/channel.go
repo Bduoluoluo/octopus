@@ -55,12 +55,6 @@ func ChannelCreate(channel *model.Channel, ctx context.Context) error {
 	if err := channel.ValidateCacheRatio(); err != nil {
 		return err
 	}
-	if channel.CompactMode == "" {
-		channel.CompactMode = model.CompactModeAuto
-	}
-	if err := model.ValidateCompactMode(channel.CompactMode); err != nil {
-		return err
-	}
 	if channel.ProxyMode == "" {
 		channel.ProxyMode = model.ProxyUsageModeDirect
 	}
@@ -234,11 +228,6 @@ func ChannelUpdate(req *model.ChannelUpdateRequest, ctx context.Context) (*model
 	if err := cacheRatio.ValidateCacheRatio(); err != nil {
 		return nil, err
 	}
-	if req.CompactMode != nil {
-		if err := model.ValidateCompactMode(*req.CompactMode); err != nil {
-			return nil, err
-		}
-	}
 	if !req.BypassManagedCheck {
 		if _, managed, err := ChannelManagedBinding(req.ID, ctx); err != nil {
 			return nil, err
@@ -331,6 +320,10 @@ func ChannelUpdate(req *model.ChannelUpdateRequest, ctx context.Context) (*model
 		selectFields = append(selectFields, "skip_health_probe")
 		updates.SkipHealthProbe = *req.SkipHealthProbe
 	}
+	if req.HideLogs != nil {
+		selectFields = append(selectFields, "hide_logs")
+		updates.HideLogs = *req.HideLogs
+	}
 	if req.CacheRatioEnabled != nil {
 		selectFields = append(selectFields, "cache_ratio_enabled")
 		updates.CacheRatioEnabled = cacheRatio.CacheRatioEnabled
@@ -354,10 +347,6 @@ func ChannelUpdate(req *model.ChannelUpdateRequest, ctx context.Context) (*model
 	if req.WSMode != nil {
 		selectFields = append(selectFields, "ws_mode")
 		updates.WSMode = req.WSMode.Normalize()
-	}
-	if req.CompactMode != nil {
-		selectFields = append(selectFields, "compact_mode")
-		updates.CompactMode = *req.CompactMode
 	}
 	if req.ParamOverride != nil {
 		selectFields = append(selectFields, "param_override")
@@ -441,7 +430,9 @@ func ChannelUpdate(req *model.ChannelUpdateRequest, ctx context.Context) (*model
 
 	channel, _ := channelCache.Get(req.ID)
 	normalizeChannelProxyFields(&channel)
-	resetBalancerStateForChannel(req.ID)
+	if !req.OnlyLogVisibility() {
+		resetBalancerStateForChannel(req.ID)
+	}
 	return &channel, nil
 }
 

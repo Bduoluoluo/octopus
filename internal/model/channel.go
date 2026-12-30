@@ -13,23 +13,6 @@ import (
 
 var ErrUnsupportedChannelType = errors.New("unsupported channel type")
 
-const (
-	CompactModeAuto       = "auto"
-	CompactModeNative     = "native"
-	CompactModeCompatible = "compatible"
-)
-
-var ErrInvalidCompactMode = errors.New("invalid compact_mode, expected auto, native or compatible")
-
-func ValidateCompactMode(mode string) error {
-	switch mode {
-	case CompactModeAuto, CompactModeNative, CompactModeCompatible:
-		return nil
-	default:
-		return ErrInvalidCompactMode
-	}
-}
-
 type AutoGroupType int
 
 const (
@@ -95,13 +78,13 @@ type Channel struct {
 	Proxy             bool                  `json:"-" gorm:"default:false"`
 	AutoSync          bool                  `json:"auto_sync" gorm:"default:false"`
 	SkipHealthProbe   bool                  `json:"skip_health_probe" gorm:"default:false"` // issue #102: skip group health probes
+	HideLogs          bool                  `json:"hide_logs" gorm:"not null;default:false"`
 	CacheRatioEnabled bool                  `json:"cache_ratio_enabled" gorm:"not null;default:false"`
 	CacheRatioMin     float64               `json:"cache_ratio_min" gorm:"not null;default:0"`
 	CacheRatioMax     float64               `json:"cache_ratio_max" gorm:"not null;default:0"`
 	AutoGroup         AutoGroupType         `json:"auto_group" gorm:"default:0"`
 	CustomHeader      []CustomHeader        `json:"custom_header" gorm:"serializer:json"`
 	WSMode            ChannelWSMode         `json:"ws_mode" gorm:"type:varchar(16);not null;default:'inherit'"`
-	CompactMode       string                `json:"compact_mode" gorm:"type:varchar(16);not null;default:'auto'"`
 	ParamOverride     *string               `json:"param_override"`
 	PromptSuffix      *string               `json:"prompt_suffix"`
 	ChannelProxy      *string               `json:"-" gorm:"column:channel_proxy"`
@@ -178,13 +161,13 @@ type ChannelUpdateRequest struct {
 	Proxy             *bool                  `json:"-"`
 	AutoSync          *bool                  `json:"auto_sync,omitempty"`
 	SkipHealthProbe   *bool                  `json:"skip_health_probe,omitempty"`
+	HideLogs          *bool                  `json:"hide_logs,omitempty"`
 	CacheRatioEnabled *bool                  `json:"cache_ratio_enabled,omitempty"`
 	CacheRatioMin     *float64               `json:"cache_ratio_min,omitempty"`
 	CacheRatioMax     *float64               `json:"cache_ratio_max,omitempty"`
 	AutoGroup         *AutoGroupType         `json:"auto_group,omitempty"`
 	CustomHeader      *[]CustomHeader        `json:"custom_header,omitempty"`
 	WSMode            *ChannelWSMode         `json:"ws_mode,omitempty"`
-	CompactMode       *string                `json:"compact_mode,omitempty"`
 	ChannelProxy      *string                `json:"-"`
 	ParamOverride     *string                `json:"param_override,omitempty"`
 	PromptSuffix      *string                `json:"prompt_suffix,omitempty"`
@@ -195,6 +178,18 @@ type ChannelUpdateRequest struct {
 	KeysToDelete []int                     `json:"keys_to_delete,omitempty"`
 
 	BypassManagedCheck bool `json:"-"` // 内部使用：允许投影逻辑更新 managed channel
+}
+
+// A display preference alone must not reset live routing or trigger probes.
+func (r *ChannelUpdateRequest) OnlyLogVisibility() bool {
+	return r.HideLogs != nil && r.Name == nil && r.Type == nil && r.Enabled == nil &&
+		r.BaseUrls == nil && r.Model == nil && r.CustomModel == nil &&
+		r.ProxyMode == nil && r.ProxyConfigID == nil && r.Proxy == nil && r.ChannelProxy == nil &&
+		r.AutoSync == nil && r.SkipHealthProbe == nil && r.AutoGroup == nil &&
+		r.CacheRatioEnabled == nil && r.CacheRatioMin == nil && r.CacheRatioMax == nil &&
+		r.CustomHeader == nil && r.WSMode == nil && r.ParamOverride == nil &&
+		r.PromptSuffix == nil && r.MatchRegex == nil &&
+		len(r.KeysToAdd) == 0 && len(r.KeysToUpdate) == 0 && len(r.KeysToDelete) == 0
 }
 
 type ChannelKeyAddRequest struct {

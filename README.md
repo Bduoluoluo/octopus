@@ -143,6 +143,7 @@ Existing routes and keys migrate to the permanent `default` route group. Deletin
 - Enable **group health checks** in **Settings → Reliability**. In failover mode, **Run** stops at the first successful candidate and **Full Probe** continues through the rest. Other modes check all candidates. Both respect each channel's skip setting.
 - **Prompt Suffix** appends text to the last user message, preserving whitespace. Multimodal messages get a final text block. Tests and probes also use the suffix. Leave it empty to disable it. Octopus skips it for requests without user messages or with only tool results. Retries apply it once, and each channel uses its own suffix.
 - **Custom cache percentage** is off by default. Choose a range from 0–100% for a random percentage per request, or set equal bounds for a fixed value. Cache reads round down and can use only the input remaining after cache writes. Missing input counts stay missing. This changes client-visible usage and local cost estimates while leaving upstream caching and charges unchanged.
+- **Hide logs** is off by default. Turn it on to hide past and new requests in Traffic when this is the final channel. Turn it off to see retained logs again. Requests that finish on other channels still show every attempt. Billing, statistics and retention stay the same. Backups that include logs also include hidden records.
 
 </details>
 
@@ -150,17 +151,11 @@ See the [routing guide](docs/MODEL_ROUTING.md) and [glossary](docs/TERMINOLOGY.m
 
 ## Codex remote compaction
 
-Choose a mode in the **OpenAI Response channel editor** or the **advanced settings for a projected channel**. Octopus accepts V2 compaction over HTTP or WebSocket at `/v1/responses` and standalone requests at `/v1/responses/compact`. Compaction uses HTTP upstream. Regular turns keep their configured transport.
+Octopus uses native upstream compaction only. Clients can send a V2 request with `compaction_trigger` to `/v1/responses` over HTTP or WebSocket, or call `/v1/responses/compact` for a JSON result. Compaction uses HTTP upstream. Regular turns keep their configured transport.
 
-| Mode | Behavior |
-| --- | --- |
-| Automatic (default) | Try native compaction first. If the provider explicitly rejects the operation, replies normally or returns a completed empty output, generate a summary using the same channel, source key and model. |
-| Force native | Use native compaction only, with the existing key and channel failover policy. |
-| Force compatibility | Skip the native attempt and request a text summary from the provider's `/responses` endpoint. |
+If the upstream rejects compaction or returns no valid checkpoint, Octopus follows the existing source key and channel failover rules. It returns an error when all attempts fail. For later turns, use an upstream that can read the checkpoint.
 
-Automatic mode caches capability decisions for 24 hours per channel, upstream model and endpoint. A restart or changes to the upstream URL, source keys, custom headers or parameter overrides reset the decision. Authentication failures, rate limits, timeouts and transient errors do not trigger a summary fallback. A fallback can result in two billable calls.
-
-In **Model Test**, **Compact · Direct** bypasses the cache and refreshes the saved channel's native V2 capability record. **Compact · Compatible** forces summarization. Both send a follow-up with only the checkpoint for context and ask the model to recall a random verification code. Each test makes up to two requests per model under one timeout.
+In an OpenAI Response channel, **Model Test → Compact · Direct** sends one native V2 compaction request per model. It checks for the checkpoint and completion event. A successful test confirms compaction only. It does not test a follow-up turn.
 
 ### Long waits and SSE heartbeats
 
@@ -174,9 +169,9 @@ If HTTP streaming compactions disconnect after a consistent wait, try a **5-seco
 
 ### Reading a compaction log
 
-Open a compaction entry in **Traffic**. Compare the HTTP status, headers, first output and completion time of each native or summary call with the first downstream write, heartbeat count and failure stage. All timestamps are relative to the start of the same request.
+Open a compaction entry in **Traffic**. Compare the HTTP status, headers, first output and completion time of each native compaction call with the first downstream write, heartbeat count and failure stage. All timestamps are relative to the start of the same request.
 
-V2 buffers upstream events and validates the complete result before writing it downstream so it can fall back to a summary. This can put downstream first token time (`ftut`) close to total duration. If the provider sends only a final snapshot, upstream first output and completion can also coincide. “Server write complete” means the write and flush reported no error. Check the client logs to confirm parsing.
+V2 buffers upstream events and validates the complete result before writing it downstream. This can put downstream first token time (`ftut`) close to total duration. If the provider sends only a final snapshot, upstream first output and completion can also coincide. “Server write complete” means the write and flush reported no error. Check the client logs to confirm parsing.
 
 ## Configuration and operations
 
@@ -186,10 +181,9 @@ V2 buffers upstream events and validates the complete result before writing it d
 | --- | --- |
 | `data/config.json` | Service configuration created on first startup. Use `start --config <path>` to select an existing file. |
 | `data/data.db` | Default SQLite database for channels, routes, keys, settings and statistics |
-| `data/compact.key` | Key created with the first compatible summary. Database exports omit this file. |
 | `data/model-prices.cache` | Last verified pricing catalog |
 
-**Compatible summaries require the original `compact.key`, access key and public group name.** Share the same key file across replicas. Losing the file or changing the access key or group name makes existing summaries unreadable. Native checkpoints remain provider-specific. Text summaries may lose details, and the source history must fit in a regular request.
+**Upgrading from an older version**  Octopus ignores old channel mode settings and passes upstream checkpoints through without creating or reading `data/compact.key`. For conversations that rely on locally generated summaries, compact the original history again or start a new conversation. Keep a backup of the data directory for rollback.
 
 Keep the same working directory across restarts. For SQLite, stop Octopus and back up the entire `data/` directory. Back up an external database separately.
 
@@ -358,10 +352,10 @@ The [Publish GHCR workflow](.github/workflows/publish-ghcr.yml) builds Debian an
 | Image tag | Debian | Alpine |
 | --- | --- | --- |
 | Latest stable | `latest` | `latest-alpine` |
-| Example version | `v2.4.0` | `v2.4.0-alpine` |
+| Example version | `v2.5.0` | `v2.5.0-alpine` |
 | Specific commit | `sha-<commit>` | `sha-<commit>-alpine` |
 
-Prereleases such as `v2.4.0-rc.1` leave `latest` and `latest-alpine` unchanged. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` permission. Check visibility in GitHub Packages after the first publication. Public packages allow anonymous pulls.
+Prereleases such as `v2.5.0-rc.1` leave `latest` and `latest-alpine` unchanged. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` permission. Check visibility in GitHub Packages after the first publication. Public packages allow anonymous pulls.
 
 </details>
 

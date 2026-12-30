@@ -1,50 +1,46 @@
 package op
 
 import (
-	"errors"
+	"encoding/json"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/xuanli27/octopus/internal/db"
 	"github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/transformer/outbound"
 )
 
-func TestChannelCompactMode(t *testing.T) {
-	ctx := setupSiteOpTestDB(t)
-	channel := &model.Channel{Name: "compact", Type: outbound.OutboundTypeOpenAIResponse, CompactMode: "invalid"}
-	if err := ChannelCreate(channel, ctx); !errors.Is(err, model.ErrInvalidCompactMode) {
-		t.Fatalf("invalid create: %v", err)
-	}
-	channel.CompactMode = ""
-	if err := ChannelCreate(channel, ctx); err != nil || channel.CompactMode != "auto" {
-		t.Fatalf("default mode = %q, err = %v", channel.CompactMode, err)
-	}
-	invalid := "unknown"
-	if _, err := ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, CompactMode: &invalid}, ctx); !errors.Is(err, model.ErrInvalidCompactMode) {
-		t.Fatalf("invalid update: %v", err)
-	}
-	for _, mode := range []string{"native", "compatible", "auto"} {
-		if _, err := ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, CompactMode: &mode}, ctx); err != nil {
-			t.Fatal(err)
-		}
-		name := "channel-" + mode
-		if _, err := ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, Name: &name}, ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := channelRefreshCache(ctx); err != nil {
-			t.Fatal(err)
-		}
-		got, err := ChannelGet(channel.ID, ctx)
-		if err != nil || got.CompactMode != mode {
-			t.Fatalf("expected %q after reload, got %+v, err = %v", mode, got, err)
-		}
-	}
+func TestImportIgnoresRetiredCompactMode(t *testing.T) {
+	ctx := setupBackupTestDB(t)
+	var dump model.DBDump
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"version":1,
+		"channels":[{"id":7,"name":"legacy","compact_mode":"compatible","model":"gpt-4o-mini","enabled":true}],
+		"channel_keys":[{"id":8,"channel_id":7,"enabled":true,"channel_key":"source"}],
+		"groups":[{"id":9,"name":"public","mode":0}],
+		"group_items":[{"id":10,"group_id":9,"channel_id":7,"model_name":"gpt-4o-mini"}]
+	}`), &dump))
+	_, err := DBImportIncremental(ctx, &dump)
+	require.NoError(t, err)
+	exported, err := DBExportAll(ctx, false, false)
+	require.NoError(t, err)
+	require.Len(t, exported.Channels, 1)
+	require.Len(t, exported.ChannelKeys, 1)
+	require.Len(t, exported.Groups, 1)
+	require.Len(t, exported.GroupItems, 1)
+	require.Equal(t, "legacy", exported.Channels[0].Name)
+	require.Equal(t, exported.Channels[0].ID, exported.ChannelKeys[0].ChannelID)
+	require.Equal(t, exported.Channels[0].ID, exported.GroupItems[0].ChannelID)
+	require.Equal(t, exported.Groups[0].ID, exported.GroupItems[0].GroupID)
+	data, err := json.Marshal(exported)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "compact_mode")
 }
 
-func TestProjectedChannelCompactMode(t *testing.T) {
+func TestProjectedChannelIgnoresRetiredCompactMode(t *testing.T) {
 	ctx := setupSiteOpTestDB(t)
 	site, account := createSiteOpTestSiteAccount(t, ctx, "site", "account")
-	channel := &model.Channel{Name: "managed", Type: outbound.OutboundTypeOpenAIResponse, CompactMode: "native"}
+	channel := &model.Channel{Name: "managed", Type: outbound.OutboundTypeOpenAIResponse}
 	if err := ChannelCreate(channel, ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -52,20 +48,10 @@ func TestProjectedChannelCompactMode(t *testing.T) {
 	if err := db.GetDB().Create(&binding).Error; err != nil {
 		t.Fatal(err)
 	}
-	save := func(mode *string) error {
-		req := []model.SiteProjectedChannelSettingsUpdateRequest{{ChannelID: channel.ID, CompactMode: mode}}
-		return UpdateSiteProjectedChannelSettings(site.ID, account.ID, req, ctx)
-	}
-	invalid, mode := "bad", "compatible"
-	if err := save(&invalid); !errors.Is(err, model.ErrInvalidCompactMode) {
-		t.Fatalf("invalid projected update: %v", err)
-	}
-	if err := save(&mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := save(nil); err != nil {
-		t.Fatal(err)
-	}
+	var item model.SiteProjectedChannelSettingsUpdateRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"compact_mode":"compatible","param_override":"{\"stream\":true}"}`), &item))
+	item.ChannelID = channel.ID
+	require.NoError(t, UpdateSiteProjectedChannelSettings(site.ID, account.ID, []model.SiteProjectedChannelSettingsUpdateRequest{item}, ctx))
 	if _, err := ChannelUpdate(&model.ChannelUpdateRequest{ID: channel.ID, BypassManagedCheck: true, Model: &channel.Model}, ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +60,10 @@ func TestProjectedChannelCompactMode(t *testing.T) {
 		t.Fatalf("projected channel missing: %+v, err = %v", view, err)
 	}
 	got := view.Groups[0].ProjectedChannels[0]
-	if got.CompactMode != mode || got.RouteType != model.SiteModelRouteTypeOpenAIResponse {
+	if got.ParamOverride != `{"stream":true}` || got.RouteType != model.SiteModelRouteTypeOpenAIResponse {
 		t.Fatalf("unexpected projected settings: %+v", got)
 	}
+	data, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "compact_mode")
 }

@@ -13,7 +13,7 @@ import {
     RefreshCw,
     ShieldAlert,
 } from 'lucide-react';
-import { ChannelType, useUpdateChannel, useDeleteChannel, type Channel, type UpdateChannelRequest } from '@/api/endpoints/channel';
+import { useUpdateChannel, useDeleteChannel, type Channel, type UpdateChannelRequest } from '@/api/endpoints/channel';
 import {
     MorphingDialogTitle,
     MorphingDialogDescription,
@@ -47,7 +47,6 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         base_urls: channel.base_urls?.length ? channel.base_urls : [{ url: '', delay: 0 }],
         custom_header: channel.custom_header ?? [],
         ws_mode: channel.ws_mode ?? 'inherit',
-        compact_mode: channel.compact_mode || 'auto',
         proxy_mode: channel.proxy_mode ?? 'direct',
         proxy_config_id: channel.proxy_config_id ?? null,
         param_override: channel.param_override ?? '',
@@ -67,6 +66,7 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         custom_model: channel.custom_model,
         auto_sync: channel.auto_sync,
         skip_health_probe: !!channel.skip_health_probe,
+        hide_logs: !!channel.hide_logs,
         cache_ratio_enabled: !!channel.cache_ratio_enabled,
         cache_ratio_min: channel.cache_ratio_min ?? 0,
         cache_ratio_max: channel.cache_ratio_max ?? 0,
@@ -119,21 +119,19 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
         }
         if (formData.auto_sync !== channel.auto_sync) req.auto_sync = formData.auto_sync;
         if (!!formData.skip_health_probe !== !!channel.skip_health_probe) req.skip_health_probe = !!formData.skip_health_probe;
+        if (formData.hide_logs !== !!channel.hide_logs) req.hide_logs = formData.hide_logs;
         if (formData.cache_ratio_enabled !== !!channel.cache_ratio_enabled) req.cache_ratio_enabled = formData.cache_ratio_enabled;
         if (formData.cache_ratio_min !== (channel.cache_ratio_min ?? 0)) req.cache_ratio_min = formData.cache_ratio_min;
         if (formData.cache_ratio_max !== (channel.cache_ratio_max ?? 0)) req.cache_ratio_max = formData.cache_ratio_max;
         if (formData.auto_group !== channel.auto_group) req.auto_group = formData.auto_group;
         if ((formData.ws_mode ?? 'inherit') !== (channel.ws_mode ?? 'inherit')) req.ws_mode = formData.ws_mode;
-        if (formData.type === ChannelType.OpenAIResponse && formData.compact_mode !== (channel.compact_mode || 'auto')) {
-            req.compact_mode = formData.compact_mode;
-        }
 
-        if (!headersEqual(formData.custom_header, channel.custom_header)) {
-            req.custom_header = (formData.custom_header ?? [])
-                .map((h) => ({ header_key: h.header_key.trim(), header_value: h.header_value }))
-                .filter((h) => h.header_key && h.header_value !== '');
+        const nextHeaders = formData.custom_header
+            .map((h) => ({ header_key: h.header_key.trim(), header_value: h.header_value }))
+            .filter((h) => h.header_key && h.header_value !== '');
+        if (!headersEqual(nextHeaders, channel.custom_header)) {
+            req.custom_header = nextHeaders;
         }
-
 
         const nextParamOverride = formData.param_override.trim();
         const curParamOverride = channel.param_override ?? '';
@@ -184,7 +182,11 @@ export function CardContent({ channel, stats }: { channel: Channel; stats: Stats
 
         updateChannel.mutate(req, {
             onSuccess: () => {
-                toast.success('渠道已更新 · 熔断/会话粘性/近1h失败率已刷新');
+                if (req.hide_logs !== undefined && Object.keys(req).length === 2) {
+                    toast.success(t(req.hide_logs ? 'logsHidden' : 'logsVisible'));
+                } else {
+                    toast.success('渠道已更新 · 熔断/会话粘性/近1h失败率已刷新');
+                }
                 setIsEditing(false);
                 setIsOpen(false);
             },

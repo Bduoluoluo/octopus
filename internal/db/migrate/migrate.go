@@ -25,6 +25,7 @@ type MigrationRecord struct {
 	Status  MigrationRecordStatus
 }
 
+// Version 24 is retired. Existing channels.compact_mode columns are left untouched.
 var beforeAutoMigrations = make([]Migration, 0)
 var afterAutoMigrations = make([]Migration, 0)
 

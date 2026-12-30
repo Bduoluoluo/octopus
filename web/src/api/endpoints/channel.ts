@@ -39,7 +39,6 @@ export enum AutoGroupType {
 }
 
 export type ChannelWSMode = 'inherit' | 'off' | 'passthrough' | 'transform';
-export type ChannelCompactMode = 'auto' | 'native' | 'compatible';
 
 export type BaseUrl = {
     url: string;
@@ -86,13 +85,13 @@ export type Channel = {
     auto_sync: boolean;
     /** Skip group health probes for this channel (#102) */
     skip_health_probe?: boolean;
+    hide_logs?: boolean;
     cache_ratio_enabled?: boolean;
     cache_ratio_min?: number;
     cache_ratio_max?: number;
     auto_group: AutoGroupType;
     custom_header: CustomHeader[];
     ws_mode: ChannelWSMode;
-    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -123,13 +122,13 @@ export type CreateChannelRequest = {
     proxy_config_id?: number | null;
     auto_sync?: boolean;
     skip_health_probe?: boolean;
+    hide_logs?: boolean;
     cache_ratio_enabled?: boolean;
     cache_ratio_min?: number;
     cache_ratio_max?: number;
     auto_group?: AutoGroupType;
     custom_header?: CustomHeader[];
     ws_mode?: ChannelWSMode;
-    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -150,13 +149,13 @@ export type UpdateChannelRequest = {
     proxy_config_id?: number | null;
     auto_sync?: boolean;
     skip_health_probe?: boolean;
+    hide_logs?: boolean;
     cache_ratio_enabled?: boolean;
     cache_ratio_min?: number;
     cache_ratio_max?: number;
     auto_group?: AutoGroupType;
     custom_header?: CustomHeader[];
     ws_mode?: ChannelWSMode;
-    compact_mode?: ChannelCompactMode;
     param_override?: string | null;
     prompt_suffix?: string | null;
     match_regex?: string | null;
@@ -216,7 +215,6 @@ export function useChannelList(enabled = true) {
                 base_urls: item.base_urls ?? [],
                 custom_header: item.custom_header ?? [],
                 ws_mode: item.ws_mode ?? 'inherit',
-                compact_mode: item.compact_mode || 'auto',
                 keys: item.keys ?? [],
                 proxy_mode: item.proxy_mode ?? 'direct',
                 proxy_config_id: item.proxy_config_id ?? null,
@@ -301,9 +299,12 @@ export function useUpdateChannel() {
         mutationFn: async (data: UpdateChannelRequest) => {
             return apiClient.post<ChannelServer>('/api/v1/channel/update', data);
         },
-        onSuccess: (data) => {
+        onSuccess: (data, changes) => {
             logger.log('渠道更新成功:', data);
             invalidateChannelRelated(queryClient);
+            if (changes.hide_logs !== undefined) {
+                void queryClient.resetQueries({ queryKey: ['logs'] });
+            }
         },
         onError: (error) => {
             logger.error('渠道更新失败:', error);
@@ -378,7 +379,7 @@ export function useEnableChannel() {
  * // 在 onSuccess 中获取模型列表
  * fetchModel.data // ['gpt-4', 'gpt-3.5-turbo', ...]
  */
-export type TestModelMode = 'normal' | 'compact_direct' | 'compact_compatible';
+export type TestModelMode = 'normal' | 'compact_direct';
 
 export type TestModelRequest = {
     channel_id?: number;
@@ -395,7 +396,7 @@ export type TestModelResult = {
     delay_ms: number;
     error?: string;
     output?: string;
-    compact_path?: 'native' | 'summary';
+    compact_path?: 'native';
 };
 
 export function useTestChannelModel() {

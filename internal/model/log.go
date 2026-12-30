@@ -53,8 +53,7 @@ const (
 	RelayLogWSRecoveryDowngrade RelayLogWSRecovery = "downgrade" // WebSocket 不可用后降级到 HTTP
 )
 
-// CompactUpstreamCall records one HTTP exchange, including a discarded native
-// attempt before a summary fallback. All times are offsets from request start.
+// CompactUpstreamCall records one HTTP exchange. Times are offsets from request start.
 // A missing timestamp means the event was never observed. Zero is a valid time.
 type CompactUpstreamCall struct {
 	Path          string `json:"path"`

@@ -61,7 +61,7 @@ func testChannelModel(c *gin.Context) {
 		channel = ch
 	} else {
 		channel = req.Channel
-		channel.ID = 0 // A draft must never update a saved channel's capability cache.
+		channel.ID = 0
 	}
 
 	if req.KeyIndex < 0 || req.KeyIndex >= len(channel.Keys) {
@@ -94,8 +94,8 @@ func testChannelModel(c *gin.Context) {
 	switch req.Mode {
 	case "", "normal":
 		result, err = helper.TestChannelModel(ctx, channel, req.Model, req.KeyIndex, timeout)
-	case "compact_direct", "compact_compatible":
-		result, err = relay.ProbeCompact(ctx, channel, req.Model, req.KeyIndex, req.Mode == "compact_compatible")
+	case "compact_direct":
+		result, err = relay.ProbeCompact(ctx, channel, req.Model, req.KeyIndex)
 	default:
 		resp.Error(c, http.StatusBadRequest, "unsupported model test mode")
 		return

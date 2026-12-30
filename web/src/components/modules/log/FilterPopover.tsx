@@ -19,6 +19,7 @@ import { useSearchStore } from '@/components/modules/toolbar/search-store';
 type ChannelEntry = {
     id: number;
     name: string;
+    logsHidden: boolean;
 };
 
 type ChannelGroup = {
@@ -145,6 +146,7 @@ function DateTimePicker({ value, placeholder, defaultTime, disabledRange, onChan
 export function LogFilterPopover() {
     const [open, setOpen] = useState(false);
     const t = useTranslations('toolbar');
+    const tCard = useTranslations('channel.card');
     const logDateRange = useToolbarViewOptionsStore((s) => s.logDateRange);
     const logChannelIds = useToolbarViewOptionsStore((s) => s.logChannelIds);
     const logKeywordMode = useToolbarViewOptionsStore((s) => s.logKeywordMode);
@@ -171,7 +173,7 @@ export function LogFilterPopover() {
         const manualBucket: ChannelEntry[] = [];
 
         for (const item of channels) {
-            const entry: ChannelEntry = { id: item.raw.id, name: item.raw.name };
+            const entry: ChannelEntry = { id: item.raw.id, name: item.raw.name, logsHidden: !!item.raw.hide_logs };
             const src = item.raw.managed_source;
             if (item.raw.managed && src?.site_id) {
                 const list = siteBuckets.get(src.site_id) ?? [];
@@ -484,6 +486,9 @@ export function LogFilterPopover() {
                                                                     {checked ? <Check className="size-2.5" /> : null}
                                                                 </span>
                                                                 <span className="flex-1 truncate text-xs text-foreground">{channel.name}</span>
+                                                                {channel.logsHidden && (
+                                                                    <span className="shrink-0 text-[10px] text-muted-foreground">{tCard('logsHidden')}</span>
+                                                                )}
                                                             </button>
                                                         );
                                                     })}

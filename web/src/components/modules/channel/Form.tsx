@@ -1,7 +1,6 @@
-import { ChannelType, isSupportedChannelType, channelTypeLabel, type AutoGroupType, type Channel, type ChannelCompactMode, type ChannelWSMode, useFetchModel } from '@/api/endpoints/channel';
+import { ChannelType, isSupportedChannelType, channelTypeLabel, type AutoGroupType, type Channel, type ChannelWSMode, useFetchModel } from '@/api/endpoints/channel';
 import { ProxySelector } from '@/components/modules/proxy-pool/ProxySelector';
 import { TestPanel } from './TestPanel';
-import { CompactModeSelect } from './CompactModeSelect';
 import {
     Select,
     SelectContent,
@@ -34,7 +33,6 @@ export interface ChannelFormData {
     base_urls: Channel['base_urls'];
     custom_header: Channel['custom_header'];
     ws_mode: ChannelWSMode;
-    compact_mode: ChannelCompactMode;
     proxy_mode: Channel['proxy_mode'];
     proxy_config_id: number | null;
     param_override: string;
@@ -45,6 +43,7 @@ export interface ChannelFormData {
     enabled: boolean;
     auto_sync: boolean;
     skip_health_probe?: boolean;
+    hide_logs: boolean;
     cache_ratio_enabled: boolean;
     cache_ratio_min: number;
     cache_ratio_max: number;
@@ -497,14 +496,6 @@ export function ChannelForm({
                 </div>
             </div>
 
-            {formData.type === ChannelType.OpenAIResponse && (
-                <CompactModeSelect
-                    value={formData.compact_mode}
-                    onChange={(compact_mode) => onFormDataChange({ ...formData, compact_mode })}
-                    disabled={isPending}
-                />
-            )}
-
             <TestPanel key={`${formData.type}-${savedChannel?.id ?? 'draft'}`} formData={formData} channel={savedChannel} />
 
             <div className="rounded-xl border bg-card p-4">
@@ -683,6 +674,21 @@ export function ChannelForm({
                         </div>
                     </div>
                 )}
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-border/50 bg-muted/20 p-4">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-card-foreground">{t('hideLogs')}</span>
+                    <Switch
+                        checked={formData.hide_logs}
+                        disabled={isPending}
+                        aria-describedby={`${idPrefix}-hide-logs-hint`}
+                        onCheckedChange={(checked) => onFormDataChange({ ...formData, hide_logs: checked })}
+                    />
+                </label>
+                <p id={`${idPrefix}-hide-logs-hint`} className="text-xs leading-relaxed text-muted-foreground">
+                    {t('hideLogsHint')}
+                </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-muted/20 border border-border/50">

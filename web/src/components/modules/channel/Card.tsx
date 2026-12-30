@@ -5,7 +5,7 @@ import {
     MorphingDialogContainer,
     MorphingDialogContent,
 } from '@/components/ui/morphing-dialog';
-import { CheckCircle2, DollarSign, Key, Layers, MessageSquare, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, DollarSign, EyeOff, Key, Layers, MessageSquare, ShieldAlert, XCircle } from 'lucide-react';
 import { type StatsMetricsFormatted } from '@/api/endpoints/stats';
 import { type Channel, useEnableChannel, isSupportedChannelType, channelTypeLabel } from '@/api/endpoints/channel';
 import { useRuntimeOverview } from '@/api/endpoints/runtime';
@@ -76,6 +76,12 @@ export function Card({ channel, stats, layout = 'grid' }: { channel: Channel; st
                                 <TooltipContent key={channel.name}>{channel.name}</TooltipContent>
                             </Tooltip>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                {channel.hide_logs && (
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                        <EyeOff className="size-3" />
+                                        {t('logsHidden')}
+                                    </span>
+                                )}
                                 {circuitCount > 0 ? (
                                     <span title="该渠道当前处于熔断；编辑/启用后会自动清除" className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                                         <ShieldAlert className="size-3" />
