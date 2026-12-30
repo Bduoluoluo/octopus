@@ -90,6 +90,16 @@ export function SettingReliability() {
                 min={0}
             />
 
+            <SettingSection title={t('compactTimeout.title')} tooltip={t('compactTimeout.hint')} />
+            <NumberFieldRow
+                settingKey={SettingKey.CompactFirstOutputTimeout}
+                label={t('compactTimeout.label')}
+                placeholder={t('compactTimeout.placeholder')}
+                tooltip={t('compactTimeout.hint')}
+                icon={Timer}
+                min={0}
+            />
+
             {/* 被动离群退役 */}
             <SettingSection title={t('outlierRetirement.title')} tooltip={t('outlierRetirement.hint')} />
             <SettingRow label={t('outlierRetirement.enabled.label')}>

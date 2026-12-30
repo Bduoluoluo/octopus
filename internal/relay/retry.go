@@ -19,7 +19,7 @@ func retryRounds(group *model.Group) int {
 }
 
 func (result attemptResult) channelFailed() bool {
-	return !result.Success && !result.Written && !result.Canceled && !result.ResetConversation
+	return !result.Success && !result.Written && !result.Canceled && !result.Abort && !result.ResetConversation
 }
 
 // isRetryableStatus 判断 HTTP 状态码是否可重试

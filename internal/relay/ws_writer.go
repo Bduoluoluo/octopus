@@ -31,7 +31,6 @@ func (w *WSStreamWriter) Write(data []byte) (int, error) {
 
 	// Extract JSON data from SSE format "data: {...}\n\n"
 	lines := extractSSEDataLines(data)
-	wroteFrame := false
 	for _, line := range lines {
 		if len(line) == 0 {
 			continue
@@ -42,9 +41,7 @@ func (w *WSStreamWriter) Write(data []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		wroteFrame = true
-	}
-	if wroteFrame {
+		// A later frame in the same buffered write can still fail.
 		w.written = true
 	}
 	return len(data), nil

@@ -460,6 +460,9 @@ func newWSRelayRequest(
 }
 
 func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) wsRelayResult {
+	if req.compactV2 {
+		req.metrics.startCompact(true, "websocket", nil)
+	}
 	// A compaction may rebuild history intentionally. It is a full generation,
 	// so the short recovery budget applies only to ordinary replay.
 	replayExact := req != nil && !req.compactV2 && req.internalRequest != nil && req.internalRequest.IsOpenAIExactReplayRequest()
@@ -558,7 +561,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				}
 				return wsRelayResult{ResetConversation: true, Err: result.Err}
 			}
-			if result.Canceled || result.Written {
+			if result.Abort || result.Canceled || result.Written {
 				return wsRelayResult{Written: result.Written, Canceled: result.Canceled, Err: result.Err}
 			}
 			lastErr = result.Err
@@ -579,7 +582,7 @@ func finalizeWSRelay(ctx context.Context, conn *websocket.Conn, req *relayReques
 	}
 
 	req.metrics.SaveWithChannelStats(ctx, false, result.Err, req.iter.Attempts(), false)
-	if result.Canceled || result.Written {
+	if result.Canceled || result.Written || errors.Is(result.Err, errDownstreamWrite) {
 		return result
 	}
 	var upstreamErr *wsUpstreamEventError

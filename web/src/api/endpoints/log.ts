@@ -54,6 +54,29 @@ export interface LogSiteActionTargets {
     legacy_error_target?: LogSiteActionTarget | null;
 }
 
+export interface CompactUpstreamCall {
+    path: 'native' | 'summary';
+    reason?: 'configured' | 'cached_unsupported' | 'unsupported' | 'no_compaction';
+    status?: number;
+    started_ms: number;
+    headers_ms?: number;
+    first_output_ms?: number;
+    completed_ms?: number;
+}
+
+export interface RelayLogCompact {
+    v2: boolean;
+    transport: 'http_sse' | 'http_json' | 'websocket';
+    calls: CompactUpstreamCall[];
+    stage: string;
+    failure?: string;
+    heartbeat_count: number;
+    first_heartbeat_ms?: number;
+    write_started: boolean;
+    downstream_first_output_ms?: number;
+    write_succeeded: boolean;
+}
+
 export interface RelayLog {
     id: number;
     time: number;                // 时间戳
@@ -76,6 +99,7 @@ export interface RelayLog {
     cache_write_tokens?: number | null; // 写入缓存的 Token
     output_tokens: number;       // 输出Token
     ftut: number;                // 首字时间(毫秒)
+    compact?: RelayLogCompact | null;
     use_time: number;            // 总用时(毫秒)
     cost: number;                // 消耗费用
     request_content: string;     // 请求内容

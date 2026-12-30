@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -63,10 +64,21 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	call := compactCall{apiKeyID: ra.apiKeyID, model: ra.requestModel, mode: ra.channel.CompactMode, v2: true, attempt: ra}
+	call := compactCall{apiKeyID: ra.apiKeyID, model: ra.requestModel, mode: ra.channel.CompactMode, v2: true, attempt: ra, trace: ra.metrics.compact}
+	// The heartbeat owns the writer throughout the buffered exchange. A
+	// failed heartbeat should interrupt even a stalled upstream read.
+	if ra.heartbeat != nil {
+		ctx = ra.heartbeat.ctx
+	}
 	result, err := call.run(ctx, ra.channel, ra.usedKey.ChannelKey, body, ra.clientRequestHeaders())
+	if cause := context.Cause(ctx); errors.Is(cause, errDownstreamWrite) {
+		return result.status, cause
+	}
 	ra.metrics.startTransportCount(result.sent, ra.internalRequest.Model)
 	if err != nil {
+		if isClientCancellation(ra.requestContext(), err) || isUnknownCancellation(ra.requestContext(), err) {
+			return result.status, err
+		}
 		ra.retryAfter = parseRetryAfter(result.header.Get("Retry-After"))
 		return result.failureStatus(err), err
 	}
@@ -91,6 +103,10 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	ra.heartbeat.Hand()
+	// An in-flight heartbeat can fail while Hand is joining the writer.
+	if ra.heartbeat != nil && ra.heartbeat.writeErr != nil {
+		return result.status, ra.heartbeat.writeErr
+	}
 	w := ra.getStreamWriter()
 	if !w.Written() {
 		copyProxyResponseHeaders(w.Header(), result.header)
@@ -102,12 +118,11 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 			w.Header().Set("X-Accel-Buffering", "no")
 		}
 	}
-	ra.metrics.SetFirstTokenTime(time.Now())
-	ra.streamPayloadWritten.Store(true)
-	if _, err := w.Write(payload); err != nil {
-		return 0, err
+	written, err := ra.metrics.writeCompact(ra.requestContext(), w, payload)
+	ra.streamPayloadWritten.Store(written)
+	if err != nil {
+		return result.status, err
 	}
-	w.Flush()
 	ra.metrics.SetInternalResponse(compactResponseToInternalResponse(&result.compact), actual)
 	ra.responseCollected.Store(true)
 	return http.StatusOK, nil

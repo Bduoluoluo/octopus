@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,11 +92,11 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 	// 仅对流式请求生效；非流式无法发送 SSE 注释（破坏 application/json 协议），
 	// 不施加任何本地超时——上游慢响应应让其自然完成或由上游/CF 自身处理。
 	isStream := internalRequest.Stream != nil && *internalRequest.Stream
+	metrics := NewRelayMetrics(apiKeyID, requestModel, rawBody, internalRequest)
 	hb := startEarlyHeartbeat(c, isStream)
 	defer hb.Stop()
 
 	// 初始化 Metrics
-	metrics := NewRelayMetrics(apiKeyID, requestModel, rawBody, internalRequest)
 	metrics.SetClientIP(c.ClientIP())
 	// 如果触发了 HTTP replay，记录 ws_mode=replay 和 ws_recovery=replay
 	if responsesReplayState != nil {
@@ -103,6 +104,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 		metrics.SetWSRecovery(dbmodel.RelayLogWSRecoveryReplay)
 	}
 	compactV2 := isCompactV2(internalRequest)
+	if compactV2 {
+		transport := "http_json"
+		if isStream {
+			transport = "http_sse"
+		}
+		metrics.startCompact(true, transport, hb)
+	}
 	responsesPassthroughRequired := compactV2 || internalRequest.HasOpenAIResponsesPassthrough()
 	responsesPassthroughCapableFound := false
 
@@ -142,7 +150,7 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 					metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
 				} else {
 					log.Infof("client canceled request before completion, stopping retry")
-					metrics.SaveWithChannelStats(c.Request.Context(), false, fmt.Errorf("client canceled request"), iter.Attempts(), false)
+					metrics.SaveWithChannelStats(c.Request.Context(), false, fmt.Errorf("downstream request ended: %w", c.Request.Context().Err()), iter.Attempts(), false)
 				}
 				return
 			default:
@@ -225,6 +233,13 @@ func Handler(inboundType inbound.InboundType, c *gin.Context) {
 				metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
 				return
 			}
+			if result.Abort {
+				metrics.SaveWithChannelStats(c.Request.Context(), false, result.Err, iter.Attempts(), false)
+				if !result.Written && !errors.Is(result.Err, errDownstreamWrite) {
+					hb.FlushOrError(c, http.StatusBadGateway, "request interrupted")
+				}
+				return
+			}
 			if result.Canceled {
 				// Double-check completion from metrics (soft finish_reason / usage).
 				if metricsSuggestCompletedStream(metrics) {
@@ -295,6 +310,12 @@ func circuitFailureKind(retryEnabled bool, statusCode int) balancer.FailureKind 
 }
 
 func (req *relayRequest) attemptChannel(channel *dbmodel.Channel, group *dbmodel.Group, canRetry bool) (dbmodel.ChannelKey, attemptResult) {
+	firstOutputTimeout := group.FirstTokenTimeOut
+	if req.compactV2 && req.internalRequest.Stream != nil && *req.internalRequest.Stream {
+		if seconds, err := op.SettingGetInt(dbmodel.SettingKeyCompactFirstOutputTimeout); err == nil && seconds > 0 {
+			firstOutputTimeout = seconds
+		}
+	}
 	var usedKey dbmodel.ChannelKey
 	var result attemptResult
 	for key, remaining := range req.iter.ChannelKeys(channel) {
@@ -305,7 +326,7 @@ func (req *relayRequest) attemptChannel(channel *dbmodel.Channel, group *dbmodel
 			channel:              channel,
 			usedKey:              key,
 			remainingKeys:        remaining,
-			firstTokenTimeOutSec: group.FirstTokenTimeOut,
+			firstTokenTimeOutSec: firstOutputTimeout,
 		}
 		result = attempt.attempt()
 		if !result.channelFailed() {
@@ -375,10 +396,19 @@ func (ra *relayAttempt) attempt() attemptResult {
 			Success:           false,
 			Written:           ra.streamPayloadWritten.Load(),
 			FirstTokenTimeout: true,
-			Err:               fmt.Errorf("channel %s failed: %v", ra.channel.Name, fwdErr),
+			Err:               fmt.Errorf("channel %s failed: %w", ra.channel.Name, fwdErr),
 			StatusCode:        statusCode,
 			RetryAfter:        ra.retryAfter,
 		}
+	}
+
+	if errors.Is(fwdErr, errDownstreamWrite) || isUnknownCancellation(ra.requestContext(), fwdErr) {
+		if !errors.Is(fwdErr, errDownstreamWrite) {
+			fwdErr = fmt.Errorf("unknown cancellation source: %w", fwdErr)
+		}
+		op.ChannelKeyRecordUsage(ra.usedKey, 0)
+		span.End(dbmodel.AttemptSkipped, statusCode, fwdErr.Error())
+		return attemptResult{Abort: true, Written: ra.streamPayloadWritten.Load(), Err: fwdErr, StatusCode: statusCode}
 	}
 
 	if upstreamErr == nil && isClientCancellation(ra.requestContext(), fwdErr) {
@@ -401,9 +431,12 @@ func (ra *relayAttempt) attempt() attemptResult {
 		// Client/proxy aborted the request. This is not an upstream channel fault:
 		// mark attempt as skipped so logs/stats don't look like provider outage.
 		op.ChannelKeyRecordUsage(ra.usedKey, 0)
-		msg := "client canceled request"
+		msg := "downstream canceled request"
 		if written {
-			msg = "client canceled after partial stream"
+			msg = "downstream canceled after partial stream"
+		}
+		if errors.Is(ra.requestContext().Err(), context.DeadlineExceeded) {
+			msg = "downstream deadline exceeded"
 		}
 		span.End(dbmodel.AttemptSkipped, statusCode, msg)
 		log.Infof("%s (channel=%s, model=%s): %v", msg, ra.channel.Name, ra.internalRequest.Model, fwdErr)

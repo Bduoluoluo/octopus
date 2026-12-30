@@ -75,6 +75,7 @@ type StreamProcessor struct {
 	rawBuffer      bytes.Buffer
 	payloadWritten bool
 	firstToken     bool
+	heartbeat      *time.Timer
 }
 
 // NewStreamProcessor creates a processor from config.
@@ -94,13 +95,13 @@ func (p *StreamProcessor) Run() error {
 	headers.Set("Connection", "keep-alive")
 	headers.Set("X-Accel-Buffering", "no")
 
-	// Setup heartbeat ticker
-	var heartbeatTicker *time.Ticker
+	// Only an idle downstream needs a heartbeat. Upstream frames filtered
+	// out by Transform must not postpone it.
 	var heartbeatC <-chan time.Time
 	if p.config.HeartbeatInterval > 0 {
-		heartbeatTicker = time.NewTicker(p.config.HeartbeatInterval)
-		heartbeatC = heartbeatTicker.C
-		defer heartbeatTicker.Stop()
+		p.heartbeat = time.NewTimer(p.config.HeartbeatInterval)
+		heartbeatC = p.heartbeat.C
+		defer p.heartbeat.Stop()
 	}
 
 	// Setup first token timeout
@@ -160,6 +161,7 @@ func (p *StreamProcessor) Run() error {
 			if err := p.writeHeartbeat(); err != nil {
 				return err
 			}
+			p.heartbeat.Reset(p.config.HeartbeatInterval)
 
 		case r, ok := <-results:
 			if !ok {
@@ -241,6 +243,9 @@ func (p *StreamProcessor) processEvent(data []byte) error {
 
 	p.payloadWritten = true
 	p.config.Writer.Flush()
+	if p.heartbeat != nil {
+		p.heartbeat.Reset(p.config.HeartbeatInterval)
+	}
 	return nil
 }
 

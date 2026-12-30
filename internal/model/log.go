@@ -53,6 +53,34 @@ const (
 	RelayLogWSRecoveryDowngrade RelayLogWSRecovery = "downgrade" // WebSocket 不可用后降级到 HTTP
 )
 
+// CompactUpstreamCall records one HTTP exchange, including a discarded native
+// attempt before a summary fallback. All times are offsets from request start.
+// A missing timestamp means the event was never observed. Zero is a valid time.
+type CompactUpstreamCall struct {
+	Path          string `json:"path"`
+	Reason        string `json:"reason,omitempty"`
+	Status        int    `json:"status,omitempty"`
+	StartedMS     int64  `json:"started_ms"`
+	HeadersMS     *int64 `json:"headers_ms,omitempty"`
+	FirstOutputMS *int64 `json:"first_output_ms,omitempty"`
+	CompletedMS   *int64 `json:"completed_ms,omitempty"`
+}
+
+// RelayLogCompact contains metadata only. Never store input, output or
+// provider error bodies in the timeline.
+type RelayLogCompact struct {
+	V2                      bool                  `json:"v2"`
+	Transport               string                `json:"transport"`
+	Calls                   []CompactUpstreamCall `json:"calls"`
+	Stage                   string                `json:"stage"`
+	Failure                 string                `json:"failure,omitempty"`
+	HeartbeatCount          int                   `json:"heartbeat_count"`
+	FirstHeartbeatMS        *int64                `json:"first_heartbeat_ms,omitempty"`
+	WriteStarted            bool                  `json:"write_started"`
+	DownstreamFirstOutputMS *int64                `json:"downstream_first_output_ms,omitempty"`
+	WriteSucceeded          bool                  `json:"write_succeeded"`
+}
+
 type RelayLog struct {
 	BillingModel          string              `json:"billing_model,omitempty"`
 	BillingTier           string              `json:"billing_tier,omitempty"`
@@ -68,13 +96,14 @@ type RelayLog struct {
 	ModelMismatch         bool                `json:"model_mismatch" gorm:"not null;default:false"`
 	UpstreamRequestModel  string              `json:"upstream_request_model"`
 	UpstreamResponseModel string              `json:"upstream_response_model"`
-	InputTokens           int                 `json:"input_tokens"`                          // 输入Token
-	TransportInputTokens  *int                `json:"transport_input_tokens,omitempty"`      // 实际发送到上游请求体的 Token 估算
-	BillInputTokens       *int                `json:"bill_input_tokens,omitempty"`           // 按常规输入价格计费的 Token
-	CacheReadTokens       *int                `json:"cache_read_tokens,omitempty"`           // 从缓存读取的 Token
-	CacheWriteTokens      *int                `json:"cache_write_tokens,omitempty"`          // 写入缓存的 Token
-	OutputTokens          int                 `json:"output_tokens"`                         // 输出 Token
-	Ftut                  int                 `json:"ftut"`                                  // 首字时间(毫秒)
+	InputTokens           int                 `json:"input_tokens"`                     // 输入Token
+	TransportInputTokens  *int                `json:"transport_input_tokens,omitempty"` // 实际发送到上游请求体的 Token 估算
+	BillInputTokens       *int                `json:"bill_input_tokens,omitempty"`      // 按常规输入价格计费的 Token
+	CacheReadTokens       *int                `json:"cache_read_tokens,omitempty"`      // 从缓存读取的 Token
+	CacheWriteTokens      *int                `json:"cache_write_tokens,omitempty"`     // 写入缓存的 Token
+	OutputTokens          int                 `json:"output_tokens"`                    // 输出 Token
+	Ftut                  int                 `json:"ftut"`                             // 首字时间(毫秒)
+	Compact               *RelayLogCompact    `json:"compact,omitempty" gorm:"serializer:json;type:text"`
 	UseTime               int                 `json:"use_time"`                              // 总用时(毫秒)
 	Cost                  float64             `json:"cost"`                                  // 消耗费用
 	RequestContent        string              `json:"request_content"`                       // 请求内容

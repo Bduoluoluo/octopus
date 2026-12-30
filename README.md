@@ -26,6 +26,14 @@ Auto caches capability per channel, upstream model and endpoint for 24 hours in 
 
 Run the direct and compatibility tests in Model test to compare the results. The direct test bypasses the cache, checks native V2 and refreshes the capability record for a saved channel. The compatibility test forces summarization. Both ask the model to recall a random verification code in a follow-up with only the checkpoint for context. Each test uses up to two potentially billable calls per model under one timeout.
 
+### Long compactions and request logs
+
+V2 buffers upstream events and validates the result before writing it downstream so it can safely fall back to a summary. This can put the downstream first token time (`ftut`) close to the total duration. Open a log entry to see headers, first output and completion for each upstream call, plus the first downstream write and its outcome. All times are relative to request start. First output and completion can coincide when the provider sends only a final snapshot. A successful write means the server observed no write error.
+
+- In network settings, configure the first SSE heartbeat delay and the idle interval separately. For example, use 5 seconds and 15 seconds. Both must be positive to send heartbeats while waiting for V2 compaction. An interval of 0 disables all SSE heartbeats. Existing settings are preserved.
+- Heartbeats apply only to HTTP streaming. They have their own counter and do not affect first token time or usage. The first heartbeat commits HTTP 200. Later errors arrive as SSE events and the log records the actual compaction path.
+- In reliability settings, optionally override the time to first output for each upstream call during streaming V2 compaction, including WebSocket ingress. A value of 0 inherits the public group's first token timeout.
+
 **Deployment**  The first compatible summary creates `data/compact.key`. Persist and back up this file separately from database exports and share it across replicas. Compatible summaries are bound to the original access key and public group name. They must return through Octopus with that same key file. Losing the file or changing the access key or group name makes the checkpoint unreadable. Native checkpoints remain provider-specific. Text summaries may omit details and the source history must fit in a regular model request.
 
 ## Requirements

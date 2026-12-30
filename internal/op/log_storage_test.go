@@ -24,6 +24,31 @@ func setupLogStorageTest(test *testing.T, limitMB string) context.Context {
 	return ctx
 }
 
+func TestCompactMetadataSurvivesLightLogList(t *testing.T) {
+	ctx := setupLogStorageTest(t, "1024")
+	zero := int64(0)
+	rows := []model.RelayLog{
+		{ID: 1, Time: 1, RequestContent: "old log"},
+		{ID: 2, Time: 2, RequestContent: "private", Compact: &model.RelayLogCompact{
+			V2: true, Transport: "http_sse", Stage: "waiting_for_completion",
+			Calls: []model.CompactUpstreamCall{{Path: "native", Status: 200, FirstOutputMS: &zero}},
+		}},
+	}
+	if err := db.GetDB().Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := RelayLogListWithFilter(ctx, RelayLogListFilter{Limit: 2})
+	if err != nil || len(result.Logs) != 2 {
+		t.Fatalf("log list: %+v, %v", result, err)
+	}
+	compact := result.Logs[0].Compact
+	if result.Logs[0].RequestContent != "" || result.Logs[1].Compact != nil ||
+		compact == nil || len(compact.Calls) != 1 || compact.Calls[0].FirstOutputMS == nil ||
+		*compact.Calls[0].FirstOutputMS != 0 || compact.Calls[0].CompletedMS != nil {
+		t.Fatalf("incorrect compact metadata: %+v", result.Logs)
+	}
+}
+
 func TestRelayLogCleanupWhenPersistenceDisabled(test *testing.T) {
 	ctx := setupLogStorageTest(test, "1024")
 	if err := SettingSetString(model.SettingKeyRelayLogKeepEnabled, "false"); err != nil {

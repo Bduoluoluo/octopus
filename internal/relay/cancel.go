@@ -55,18 +55,17 @@ func isRequestTimeout(ctx context.Context, err error) bool {
 }
 
 func isClientCancellation(ctx context.Context, err error) bool {
-	if isLocalRelayBudgetExceeded(ctx, err) || isLocalRelayBudgetExceeded(ctx, contextError(ctx)) ||
-		isFirstTokenTimeout(ctx, err) || isFirstTokenTimeout(ctx, contextError(ctx)) ||
-		isRequestTimeout(ctx, err) || isRequestTimeout(ctx, contextError(ctx)) {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	if ctx == nil {
-		return false
-	}
-	return errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+	// Only the inbound context can tell us that the client or its proxy
+	// disconnected. Child requests can be canceled independently.
+	return ctx != nil && ctx.Err() != nil && !isLocalRelayBudgetExceeded(ctx, err) &&
+		!isFirstTokenTimeout(ctx, err) && !isRequestTimeout(ctx, err) && !errors.Is(err, errDownstreamWrite)
+}
+
+func isUnknownCancellation(ctx context.Context, err error) bool {
+	return (ctx == nil || ctx.Err() == nil) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
+		!isLocalRelayBudgetExceeded(ctx, err) && !isFirstTokenTimeout(ctx, err) &&
+		!isRequestTimeout(ctx, err) && !errors.Is(err, errDownstreamWrite)
 }
 
 // streamResponseCompleted reports whether an aggregated stream response is complete

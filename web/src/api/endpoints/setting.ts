@@ -26,6 +26,7 @@ export const SettingKey = {
     CircuitBreakerCooldown: 'circuit_breaker_cooldown',
     CircuitBreakerMaxCooldown: 'circuit_breaker_max_cooldown',
     RelayRequestTimeout: 'relay_request_timeout',
+    CompactFirstOutputTimeout: 'compact_first_output_timeout',
     ResponsesWSEnabled: 'responses_ws_enabled',
     ResponsesWSDefaultMode: 'responses_ws_default_mode',
     SSEHeartbeatInterval: 'sse_heartbeat_interval',

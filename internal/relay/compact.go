@@ -106,7 +106,7 @@ func HandleResponsesCompact(c *gin.Context) {
 			select {
 			case <-c.Request.Context().Done():
 				log.Infof("compact request context canceled, stopping retry")
-				metrics.SaveWithChannelStats(c.Request.Context(), false, context.Canceled, iter.Attempts(), false)
+				metrics.SaveWithChannelStats(c.Request.Context(), false, c.Request.Context().Err(), iter.Attempts(), false)
 				return
 			default:
 			}
@@ -143,8 +143,17 @@ func HandleResponsesCompact(c *gin.Context) {
 					metrics.SaveWithChannelStats(c.Request.Context(), true, nil, iter.Attempts(), false)
 					return
 				}
+				if errors.Is(attemptErr, errDownstreamWrite) {
+					metrics.SaveWithChannelStats(c.Request.Context(), false, attemptErr, iter.Attempts(), false)
+					return
+				}
 				if err := c.Request.Context().Err(); err != nil {
 					metrics.SaveWithChannelStats(c.Request.Context(), false, err, iter.Attempts(), false)
+					return
+				}
+				if isUnknownCancellation(c.Request.Context(), attemptErr) {
+					metrics.SaveWithChannelStats(c.Request.Context(), false, attemptErr, iter.Attempts(), false)
+					resp.Error(c, http.StatusBadGateway, "request interrupted")
 					return
 				}
 				op.StatsChannelUpdate(channel.ID, dbmodel.StatsMetrics{RequestFailed: 1})
@@ -187,6 +196,9 @@ func supportsResponsesCompact(channelType outbound.OutboundType) bool {
 }
 
 func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balancer.Iterator, channel *dbmodel.Channel, usedKey dbmodel.ChannelKey, requestBody []byte) (int, time.Duration, error) {
+	if metrics.compact == nil {
+		metrics.startCompact(false, "http_json", nil)
+	}
 	upstreamModel := strings.TrimSpace(iter.Item().ModelName)
 	if upstreamModel == "" {
 		upstreamModel = metrics.RequestModel
@@ -198,11 +210,15 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 		span.End(dbmodel.AttemptFailed, 0, err.Error())
 		return 0, 0, fmt.Errorf("failed to set compact request model: %w", err)
 	}
-	call := compactCall{apiKeyID: metrics.APIKeyID, model: metrics.RequestModel, mode: channel.CompactMode}
+	call := compactCall{apiKeyID: metrics.APIKeyID, model: metrics.RequestModel, mode: channel.CompactMode, trace: metrics.compact}
 	result, err := call.run(c.Request.Context(), channel, usedKey.ChannelKey, bodyForChannel, c.Request.Header)
 	metrics.startTransportCount(result.sent, upstreamModel)
 	if err != nil {
 		status := result.failureStatus(err)
+		if isClientCancellation(c.Request.Context(), err) || isUnknownCancellation(c.Request.Context(), err) {
+			span.End(dbmodel.AttemptSkipped, result.status, err.Error())
+			return result.status, 0, err
+		}
 		span.End(dbmodel.AttemptFailed, status, err.Error())
 		return status, parseRetryAfter(result.header.Get("Retry-After")), err
 	}
@@ -210,7 +226,13 @@ func forwardResponsesCompact(c *gin.Context, metrics *RelayMetrics, iter *balanc
 	copyProxyResponseHeaders(c.Writer.Header(), result.header)
 	c.Header("X-Octopus-Compact-Path", result.path())
 	c.Writer.Header().Del("Content-Length")
-	c.Data(result.status, "application/json", mapResponseModelJSON(result.body, metrics.RequestModel, metrics.observe))
+	c.Header("Content-Type", "application/json")
+	c.Status(result.status)
+	payload := mapResponseModelJSON(result.body, metrics.RequestModel, metrics.observe)
+	if _, err := metrics.writeCompact(c.Request.Context(), c.Writer, payload); err != nil {
+		span.End(dbmodel.AttemptSkipped, result.status, err.Error())
+		return result.status, 0, err
+	}
 	actual := result.compact.Model
 	if actual == "" {
 		actual = metrics.UpstreamRequestModel

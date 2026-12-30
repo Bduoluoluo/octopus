@@ -170,7 +170,7 @@ func readCompactOutput(resp *http.Response, onFirstToken func()) (*compactOutput
 		}
 		switch frame.Type {
 		case "response.output_item.done":
-			if len(frame.Item) == 0 {
+			if !bytes.HasPrefix(bytes.TrimSpace(frame.Item), []byte("{")) {
 				return nil, errors.New("missing completed output item")
 			}
 			out.done = append(out.done, frame.Item)
@@ -180,7 +180,11 @@ func readCompactOutput(resp *http.Response, onFirstToken func()) (*compactOutput
 				return nil, err
 			}
 			out.deltas.WriteString(text)
-		case "response.incomplete", "response.cancelled", "response.failed", "error", "response.refusal.delta", "response.refusal.done":
+		case "response.cancelled", "response.canceled":
+			return nil, errCompactCanceled
+		case "response.incomplete":
+			return nil, errCompactIncomplete
+		case "response.failed", "error", "response.refusal.delta", "response.refusal.done":
 			return nil, fmt.Errorf("compact request failed: %s", frame.Type)
 		case "response.completed", "response.done":
 			out.completedEvent = frame.Type == "response.completed"
@@ -191,7 +195,7 @@ func readCompactOutput(resp *http.Response, onFirstToken func()) (*compactOutput
 			onFirstToken = nil
 		}
 	}
-	return nil, errors.New("compact stream ended before completion")
+	return nil, errCompactIncomplete
 }
 
 func (out *compactOutput) complete(body []byte, stream bool) (*compactOutput, error) {
@@ -203,6 +207,12 @@ func (out *compactOutput) complete(body []byte, stream bool) (*compactOutput, er
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return nil, err
+	}
+	switch out.Status {
+	case "cancelled", "canceled":
+		return nil, errCompactCanceled
+	case "incomplete":
+		return nil, errCompactIncomplete
 	}
 	if out.Status != "completed" && !(out.Status == "" && (stream || out.Object == "response.compaction")) {
 		return nil, fmt.Errorf("compact request did not complete (status %q)", out.Status)

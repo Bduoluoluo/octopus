@@ -223,10 +223,21 @@
       }
     },
     "sseHeartbeat": {
-      "label": "SSE 心跳間隔（秒）",
-      "description": "同時作為流中心跳間隔與上游流建立前的首次心跳延遲；設定為 0 禁用。Cloudflare 反代場景建議 30-60 秒。",
-      "compatibility": "部分客戶端可能錯誤處理 SSE 註解，如遇相容問題可關閉。",
-      "placeholder": "0 = 禁用，建議 30-60"
+      "delayLabel": "SSE 首次心跳延遲（秒）",
+      "delayDescription": "串流開始前或等待 V2 壓縮結果時，經過這段時間傳送首次心跳。設為 0 關閉提前心跳。心跳會送出 HTTP 200，後續錯誤將透過 SSE 傳送。",
+      "delayPlaceholder": "0 關閉提前心跳",
+      "delayDisabled": "首次心跳延遲為 0。等待 V2 壓縮結果期間不會傳送心跳。",
+      "label": "SSE 閒置心跳間隔（秒）",
+      "description": "連線閒置達到此間隔時傳送心跳。設為 0 關閉所有 SSE 心跳，包括首次心跳。",
+      "compatibility": "部分用戶端可能無法正常處理 SSE 註解，如遇相容問題可關閉。",
+      "intervalDisabled": "心跳間隔為 0。首次心跳和後續心跳均已關閉。",
+      "placeholder": "0 關閉所有心跳"
+    },
+    "compactTimeout": {
+      "title": "V2 串流上下文壓縮",
+      "label": "首個有效輸出逾時（秒）",
+      "placeholder": "0 繼承分組設定",
+      "hint": "0 繼承對外分組的首字逾時。正數單獨限制每次 V2 串流壓縮呼叫等待上游首個輸出的時間。心跳不算輸出，一般對話不受影響。"
     },
     "groupHealth": {
       "label": "分組健康檢查",
@@ -708,6 +719,60 @@
     }
   },
   "log": {
+    "compact": {
+      "title": "上下文壓縮",
+      "transport": {
+        "http_sse": "SSE",
+        "http_json": "JSON",
+        "websocket": "WebSocket"
+      },
+      "path": {
+        "native": "原生",
+        "summary": "相容摘要"
+      },
+      "reason": {
+        "configured": "指定摘要模式",
+        "cached_unsupported": "快取顯示不支援原生壓縮",
+        "unsupported": "上游不支援，自動回退",
+        "no_compaction": "未回傳可用壓縮項目，自動回退"
+      },
+      "call": "上游呼叫",
+      "start": "發起",
+      "headers": "回應標頭",
+      "firstOutput": "上游首次輸出",
+      "completed": "上游完成",
+      "downstream": "下游首次寫入",
+      "timingHint": "從請求開始計時，— 表示未觀測到該事件。",
+      "written": "伺服器已寫完",
+      "writeFailed": "伺服器寫入失敗",
+      "notWritten": "尚未寫入結果",
+      "heartbeats": "心跳 {count} 次",
+      "firstHeartbeat": "首次心跳",
+      "stage": {
+        "preparing": "準備請求",
+        "waiting_for_headers": "等待上游回應標頭",
+        "reading_error": "讀取上游錯誤回應",
+        "waiting_for_output": "等待上游輸出",
+        "waiting_for_completion": "等待上游完成",
+        "validating": "驗證壓縮結果",
+        "writing_response": "寫回結果",
+        "completed": "已完成"
+      },
+      "failure": {
+        "downstream_canceled": "下游中斷",
+        "downstream_deadline": "下游請求逾時",
+        "downstream_write_failed": "下游寫入失敗",
+        "first_token_timeout": "首個輸出逾時",
+        "request_timeout": "請求逾時",
+        "local_budget_exceeded": "內部時限已到",
+        "unknown_cancellation": "取消來源不明",
+        "upstream_incomplete": "上游回應不完整",
+        "upstream_canceled": "上游取消壓縮",
+        "upstream_timeout": "上游逾時",
+        "upstream_error": "上游請求失敗",
+        "invalid_result": "壓縮結果處理失敗"
+      }
+    },
     "modelMismatch": "模型不一致",
     "modelMismatchHint": "上游請求：{requested}；上游回傳：{returned}；下游回傳：{downstream}",
     "list": {

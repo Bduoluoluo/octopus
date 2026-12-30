@@ -199,6 +199,9 @@ func relayLogApproxBytes(relayLog model.RelayLog) int64 {
 	size += len(relayLog.BillingModel) + len(relayLog.BillingTier)
 	size += len(relayLog.ClientIP) + len(relayLog.RequestContent) + len(relayLog.ResponseContent) + len(relayLog.Error)
 	size += len(relayLog.UpstreamRequestModel) + len(relayLog.UpstreamResponseModel)
+	if relayLog.Compact != nil {
+		size += 192 + 128*len(relayLog.Compact.Calls)
+	}
 	for _, attempt := range relayLog.Attempts {
 		size += 96 + len(attempt.ChannelName) + len(attempt.ModelName) + len(attempt.Msg)
 	}
@@ -791,6 +794,7 @@ func selectRelayLogListFields(query *gorm.DB, includeContent bool) *gorm.DB {
 		"cache_write_tokens",
 		"output_tokens",
 		"ftut",
+		"compact",
 		"use_time",
 		"cost",
 		"error",

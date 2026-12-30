@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Activity, Globe, Link, Network, Radio, Shield, X } from 'lucide-react';
+import { Activity, Globe, Link, Network, Radio, Shield, Timer, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -10,9 +10,6 @@ import { useSettingList, useSetSetting, SettingKey } from '@/api/endpoints/setti
 import { toast } from '@/components/common/Toast';
 import type { ApiError } from '@/api/types';
 import { SettingCard, SettingRow, useSettingField } from './shared';
-
-// SSE 心跳间隔与流建立前首次心跳延迟统一为一个值（通常配置相同），回显以心跳间隔为准
-const SSE_MIRROR_KEYS = [SettingKey.SSEPreStreamHeartbeatDelay] as const;
 
 // enabled + defaultMode 两个 key 收敛为四个有效状态：
 // enabled=false 时 mode 无意义；enabled=true 时 mode 为渠道未覆盖时的默认值
@@ -85,7 +82,8 @@ export function SettingNetwork() {
     const proxyUrl = useSettingField(SettingKey.ProxyURL);
     const apiBaseUrl = useSettingField(SettingKey.ApiBaseUrl);
     const cors = useSettingField(SettingKey.CORSAllowOrigins);
-    const sseHeartbeat = useSettingField(SettingKey.SSEHeartbeatInterval, SSE_MIRROR_KEYS);
+    const sseDelay = useSettingField(SettingKey.SSEPreStreamHeartbeatDelay);
+    const sseHeartbeat = useSettingField(SettingKey.SSEHeartbeatInterval);
     const responsesWS = useResponsesWSMode();
 
     const [corsInputValue, setCorsInputValue] = useState('');
@@ -210,7 +208,22 @@ export function SettingNetwork() {
                 </Popover>
             </SettingRow>
 
-            {/* SSE 心跳：同一个值写入流中心跳间隔与流建立前首次心跳延迟 */}
+            <SettingRow
+                icon={Timer}
+                label={t('sseHeartbeat.delayLabel')}
+                tooltip={t('sseHeartbeat.delayDescription')}
+            >
+                <Input
+                    type="number"
+                    min="0"
+                    aria-label={t('sseHeartbeat.delayLabel')}
+                    value={sseDelay.value}
+                    onChange={(e) => sseDelay.setValue(e.target.value)}
+                    onBlur={sseDelay.save}
+                    placeholder={t('sseHeartbeat.delayPlaceholder')}
+                    className="w-48 rounded-xl"
+                />
+            </SettingRow>
             <SettingRow
                 icon={Activity}
                 label={t('sseHeartbeat.label')}
@@ -219,6 +232,7 @@ export function SettingNetwork() {
                 <Input
                     type="number"
                     min="0"
+                    aria-label={t('sseHeartbeat.label')}
                     value={sseHeartbeat.value}
                     onChange={(e) => sseHeartbeat.setValue(e.target.value)}
                     onBlur={sseHeartbeat.save}
@@ -226,6 +240,12 @@ export function SettingNetwork() {
                     className="w-48 rounded-xl"
                 />
             </SettingRow>
+            {Number(sseHeartbeat.value) > 0 && sseDelay.value !== '' && Number(sseDelay.value) === 0 && (
+                <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">{t('sseHeartbeat.delayDisabled')}</p>
+            )}
+            {Number(sseDelay.value) > 0 && sseHeartbeat.value !== '' && Number(sseHeartbeat.value) === 0 && (
+                <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">{t('sseHeartbeat.intervalDisabled')}</p>
+            )}
 
             {/* Responses WebSocket：开关 + 默认模式收敛为单个下拉 */}
             <SettingRow icon={Radio} label={t('responsesWS.label')} tooltip={t('responsesWS.description')}>

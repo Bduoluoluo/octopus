@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -17,9 +19,14 @@ import (
 )
 
 type earlyHeartbeat struct {
-	cancel    context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
 	done      chan struct{}
 	headerSet atomic.Bool
+	// Only read these fields after Stop has joined the writer.
+	first    time.Time
+	count    int
+	writeErr error
 }
 
 func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
@@ -32,8 +39,8 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
-	h := &earlyHeartbeat{cancel: cancel, done: make(chan struct{})}
+	ctx, cancel := context.WithCancelCause(c.Request.Context())
+	h := &earlyHeartbeat{ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	safe.Go("relay-early-heartbeat", func() {
 		defer close(h.done)
 		timer := time.NewTimer(time.Duration(delay) * time.Second)
@@ -60,8 +67,14 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 		for {
 			if err := writeSSEHeartbeat(w); err != nil {
 				log.Debugf("early heartbeat write failed: %v", err)
+				h.writeErr = errors.Join(errDownstreamWrite, err)
+				cancel(h.writeErr)
 				return
 			}
+			if h.count == 0 {
+				h.first = time.Now()
+			}
+			h.count++
 			select {
 			case <-ctx.Done():
 				return
@@ -83,7 +96,7 @@ func (h *earlyHeartbeat) Stop() {
 	if h == nil {
 		return
 	}
-	h.cancel()
+	h.cancel(nil)
 	<-h.done
 }
 
@@ -143,8 +156,22 @@ func newStreamHeartbeatTicker() (*time.Ticker, <-chan time.Time) {
 }
 
 func writeSSEHeartbeat(writer streamHeartbeatWriter) error {
-	if _, err := writer.Write([]byte(":\n\n")); err != nil {
+	if n, err := writer.Write([]byte(":\n\n")); err != nil {
 		return err
+	} else if n != 3 {
+		return io.ErrShortWrite
+	}
+	return flushDownstream(writer)
+}
+
+// Gin's Flush discards network errors. Once Write has committed the headers,
+// use the underlying HTTP writer's FlushError when available.
+func flushDownstream(writer streamHeartbeatWriter) error {
+	if wrapped, ok := writer.(interface{ Unwrap() http.ResponseWriter }); ok {
+		err := http.NewResponseController(wrapped.Unwrap()).Flush()
+		if !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
 	}
 	writer.Flush()
 	return nil

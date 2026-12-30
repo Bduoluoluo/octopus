@@ -223,10 +223,21 @@
       }
     },
     "sseHeartbeat": {
-      "label": "SSE Heartbeat Interval (seconds)",
-      "description": "Applies to both the in-stream heartbeat interval and the first heartbeat delay before the upstream stream is established; 0 disables. 30-60 seconds is recommended behind Cloudflare.",
-      "compatibility": "Some clients may mishandle SSE comments, so disable it if compatibility issues occur.",
-      "placeholder": "0 = disabled, recommend 30-60"
+      "delayLabel": "First SSE heartbeat delay (s)",
+      "delayDescription": "Delay before the first heartbeat while waiting for a stream or a V2 compaction result. Set to 0 to disable early heartbeats. A heartbeat commits HTTP 200 and later errors arrive as SSE events.",
+      "delayPlaceholder": "0 disables early heartbeats",
+      "delayDisabled": "Early heartbeats are off. No heartbeat will be sent while waiting for a V2 compaction result.",
+      "label": "Idle SSE heartbeat interval (s)",
+      "description": "Send a heartbeat after this many idle seconds. Set to 0 to disable all SSE heartbeats, including the first.",
+      "compatibility": "Some clients may mishandle SSE comments, so disable heartbeats if needed.",
+      "intervalDisabled": "The idle interval is 0. All SSE heartbeats are off, including the first.",
+      "placeholder": "0 disables all heartbeats"
+    },
+    "compactTimeout": {
+      "title": "Streaming V2 compaction",
+      "label": "First output timeout (s)",
+      "placeholder": "0 inherits the group setting",
+      "hint": "Set to 0 to inherit the public group’s first token timeout. A positive value overrides it for each streaming V2 compaction call. Heartbeats do not count as output. Regular chat is unaffected."
     },
     "groupHealth": {
       "label": "Group Health Checks",
@@ -708,6 +719,60 @@
     }
   },
   "log": {
+    "compact": {
+      "title": "Compaction",
+      "transport": {
+        "http_sse": "SSE",
+        "http_json": "JSON",
+        "websocket": "WebSocket"
+      },
+      "path": {
+        "native": "Native",
+        "summary": "Summary"
+      },
+      "reason": {
+        "configured": "Summary selected",
+        "cached_unsupported": "Cached as unsupported",
+        "unsupported": "Fallback after unsupported operation",
+        "no_compaction": "Fallback after missing checkpoint"
+      },
+      "call": "Upstream call",
+      "start": "Start",
+      "headers": "Headers",
+      "firstOutput": "First upstream output",
+      "completed": "Upstream complete",
+      "downstream": "First downstream write",
+      "timingHint": "Times are relative to request start. A dash means the event was not observed.",
+      "written": "Server write complete",
+      "writeFailed": "Server write failed",
+      "notWritten": "No result written",
+      "heartbeats": "Heartbeats {count}",
+      "firstHeartbeat": "First heartbeat",
+      "stage": {
+        "preparing": "Preparing request",
+        "waiting_for_headers": "Waiting for headers",
+        "reading_error": "Reading upstream error",
+        "waiting_for_output": "Waiting for output",
+        "waiting_for_completion": "Waiting for completion",
+        "validating": "Validating result",
+        "writing_response": "Writing result",
+        "completed": "Completed"
+      },
+      "failure": {
+        "downstream_canceled": "Downstream disconnected",
+        "downstream_deadline": "Downstream deadline exceeded",
+        "downstream_write_failed": "Downstream write failed",
+        "first_token_timeout": "First output timeout",
+        "request_timeout": "Request timeout",
+        "local_budget_exceeded": "Local time limit reached",
+        "unknown_cancellation": "Unknown cancellation source",
+        "upstream_incomplete": "Incomplete upstream response",
+        "upstream_canceled": "Upstream canceled compaction",
+        "upstream_timeout": "Upstream timeout",
+        "upstream_error": "Upstream request failed",
+        "invalid_result": "Result processing failed"
+      }
+    },
     "modelMismatch": "Model mismatch",
     "modelMismatchHint": "Upstream requested: {requested}; upstream returned: {returned}; downstream returned: {downstream}",
     "list": {

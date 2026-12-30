@@ -36,6 +36,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/animate-ui/components/animate/tooltip';
 import { toast } from '@/components/common/Toast';
 import { useUpdateSiteChannelModelDisabled } from '@/api/endpoints/site-channel';
+import { CompactSummary, CompactTimeline } from './Compact';
 
 export type LogSiteActionTarget = ApiLogSiteActionTarget;
 export type LogSiteActionTargets = ApiLogSiteActionTargets;
@@ -268,13 +269,14 @@ function classifyAttemptKind(status: AttemptStatus, msg?: string, reason?: strin
     const text = `${msg || ''} ${reason || ''}`.toLowerCase();
     if (status === 'circuit_break') return 'circuit_break' as const;
     if (status === 'success') return 'success' as const;
-    if (
-        status === 'skipped' &&
-        (text.includes('client canceled') || text.includes('client cancelled') || text.includes('context canceled'))
-    ) {
+    if (status === 'skipped' && (text.includes('downstream write failed') || text.includes('unknown cancellation source'))) {
+        return 'failed' as const;
+    }
+    if (status === 'skipped' && (text.includes('downstream canceled') || text.includes('client canceled') || text.includes('client cancelled'))) {
         return 'canceled' as const;
     }
     if (
+        text.includes('downstream deadline exceeded') ||
         text.includes('timeout=first_token') ||
         text.includes('first token timeout') ||
         text.includes('timeout=request') ||
@@ -608,6 +610,7 @@ function buildLogDiagnosticReport(log: RelayLog): string {
     if (log.client_ip) lines.push(`client_ip: ${log.client_ip}`);
     lines.push(`tokens: in=${log.input_tokens} out=${log.output_tokens} cost=${log.cost}`);
     lines.push(`latency: ftut=${log.ftut}ms total=${log.use_time}ms`);
+    if (log.compact) lines.push(`compact: ${JSON.stringify(log.compact)}`);
     if (log.error) lines.push(`error: ${log.error}`);
     const attempts = log.attempts ?? [];
     if (attempts.length > 0) {
@@ -829,7 +832,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                                 ) : null}
                                 <div className="flex items-center gap-1.5">
                                     <Zap className="size-3.5 shrink-0 text-amber-500" />
-                                    <span>{t('duration')} {formatDurationCompact(log.ftut)} / {formatDurationCompact(log.use_time)}</span>
+                                    <span>{log.compact ? t('totalTime') : `${t('duration')} ${formatDurationCompact(log.ftut)} /`} {formatDurationCompact(log.use_time)}</span>
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                     <ArrowDownToLine className={cn('size-3.5 shrink-0', hasCacheTokens(log) ? 'text-sky-500' : 'text-green-500')} />
@@ -857,6 +860,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                                     </span>
                                 </div>
                             </div>
+                            {log.compact && <CompactSummary trace={log.compact} />}
                             {hasError ? (
                                 <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 overflow-hidden">
                                     <p className="text-xs text-destructive line-clamp-2">{sanitizeErrorMessage(log.error)}</p>
@@ -900,6 +904,7 @@ export function LogCard({ log }: { log: RelayLog }) {
 
                         <MorphingDialogDescription className="flex-1 min-h-0">
                             <div className="flex flex-col min-h-0 h-full gap-4">
+                                {displayLog.compact && <CompactTimeline trace={displayLog.compact} />}
                                 {showDiagnosticPanel ? (
                                     <div
                                         className={cn(
@@ -1154,7 +1159,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                             ) : null}
                             <div className="flex items-center gap-1.5">
                                 <Zap className="size-3.5 text-amber-500" />
-                                <span>{t('duration')}: {formatDurationCompact(log.ftut)} / {formatDurationCompact(log.use_time)}</span>
+                                <span>{log.compact ? t('totalTime') : `${t('duration')}: ${formatDurationCompact(log.ftut)} /`} {formatDurationCompact(log.use_time)}</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
                                 <DollarSign className="size-3.5 text-emerald-500" />

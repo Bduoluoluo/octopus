@@ -136,6 +136,7 @@ type attemptResult struct {
 	Success           bool          // 是否成功
 	Written           bool          // 流式响应是否已开始写入（不可重试）
 	Canceled          bool          // 是否由下游请求取消或超时触发
+	Abort             bool          // 写入失败或来源未明的取消，不重试也不计渠道故障
 	ResetConversation bool          // 是否需要立即重置连续会话并停止后续 failover
 	FirstTokenTimeout bool          // 是否由首字超时触发，用于直接切换渠道
 	Err               error         // 失败时的错误

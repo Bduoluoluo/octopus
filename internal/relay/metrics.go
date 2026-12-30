@@ -26,6 +26,7 @@ type RelayMetrics struct {
 
 	// 首 Token 时间
 	FirstTokenTime time.Time
+	compact        *compactTrace
 
 	// 请求和响应内容
 	RawRequest       []byte
@@ -184,6 +185,9 @@ func (m *RelayMetrics) Save(ctx context.Context, success bool, err error, attemp
 
 func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, err error, attempts []model.ChannelAttempt, updateChannelStats bool) {
 	m.transportCount = nil
+	if m.compact != nil {
+		m.compact.finish(ctx, err)
+	}
 	if m.UpstreamFailed {
 		success = false
 		m.Stats.InputToken, m.Stats.OutputToken = 0, 0
@@ -212,6 +216,14 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 	}
 
 	channelID, channelName := finalChannel(attempts)
+	// Downstream interruptions skip channel health accounting, but the log
+	// should still identify the channel handling the interrupted compaction.
+	if m.compact != nil && len(attempts) > 0 {
+		last := attempts[len(attempts)-1]
+		if last.Status == model.AttemptSkipped && last.ChannelKeyID != 0 {
+			channelID, channelName = last.ChannelID, last.ChannelName
+		}
+	}
 	op.StatsTotalUpdate(globalStats)
 	op.StatsHourlyUpdate(globalStats)
 	op.StatsDailyUpdate(context.Background(), globalStats)
@@ -262,6 +274,9 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 			"total_cost", m.Stats.InputCost + m.Stats.OutputCost,
 			"attempts", len(attempts),
 			"ws", m.UsedWS,
+		}
+		if m.compact != nil {
+			fields = append(fields, "compact", &m.compact.RelayLogCompact)
 		}
 		if success {
 			log.Infow("relay.complete", fields...)
@@ -314,6 +329,9 @@ func (m *RelayMetrics) saveLog(ctx context.Context, success bool, err error, dur
 		UsedWS:                m.UsedWS,
 	}
 
+	if m.compact != nil {
+		relayLog.Compact = &m.compact.RelayLogCompact
+	}
 	if apiKey, getErr := op.APIKeyGet(m.APIKeyID, ctx); getErr == nil {
 		relayLog.RequestAPIKeyName = apiKey.Name
 	}

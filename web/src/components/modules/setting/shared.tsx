@@ -12,8 +12,7 @@ import type { ApiError } from '@/api/types';
 // 仅首次拿到数据时回填：useSettingList 每 30s 轮询、保存成功又会 invalidate，
 // 反复回填会覆盖正在编辑但尚未保存的输入。
 // 回填经 queueMicrotask 延迟：lint 规则 react-hooks/set-state-in-effect 禁止 effect 内同步 setState。
-// mirrorKeys 用于一个输入同时写多个 key（需传模块级常量保持引用稳定），回显以 key 为准。
-export function useSettingField(key: string, mirrorKeys?: readonly string[]) {
+export function useSettingField(key: string) {
     const t = useTranslations('setting');
     const { data: settings } = useSettingList();
     const setSetting = useSetSetting();
@@ -36,16 +35,14 @@ export function useSettingField(key: string, mirrorKeys?: readonly string[]) {
         setValue(next);
         if (next === initial.current) return;
         try {
-            await Promise.all(
-                [key, ...(mirrorKeys ?? [])].map((k) => setSetting.mutateAsync({ key: k, value: next }))
-            );
+            await setSetting.mutateAsync({ key, value: next });
             toast.success(t('saved'));
             initial.current = next;
         } catch (error) {
             toast.error(t('saveFailed'), { description: (error as ApiError)?.message });
             setValue(initial.current);
         }
-    }, [key, mirrorKeys, setSetting, t]);
+    }, [key, setSetting, t]);
 
     const save = useCallback(() => commit(value), [commit, value]);
 

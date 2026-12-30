@@ -9,14 +9,13 @@ import (
 	transformerModel "github.com/xuanli27/octopus/internal/transformer/model"
 )
 
-func TestIsClientCancellationMatchesWrappedRequestErrors(t *testing.T) {
+func TestChildRequestCancellationDoesNotImplyDownstreamCancellation(t *testing.T) {
 	ctx := context.Background()
-
-	if !isClientCancellation(ctx, fmt.Errorf("failed to send request: %w", context.Canceled)) {
-		t.Fatalf("expected wrapped context.Canceled to be treated as client cancellation")
-	}
-	if !isClientCancellation(ctx, fmt.Errorf("failed to send request: %w", context.DeadlineExceeded)) {
-		t.Fatalf("expected wrapped context.DeadlineExceeded to be treated as client cancellation")
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := fmt.Errorf("failed to send request: %w", cause)
+		if isClientCancellation(ctx, err) || !isUnknownCancellation(ctx, err) {
+			t.Fatalf("live inbound context, ambiguous child error: %v", err)
+		}
 	}
 }
 
@@ -129,7 +128,6 @@ func TestMetricsSuggestCompletedStream(t *testing.T) {
 	}
 }
 
-
 func TestIsFirstTokenTimeoutPreferredOverBareCancel(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(errFirstTokenTimeout)
@@ -142,7 +140,6 @@ func TestIsFirstTokenTimeoutPreferredOverBareCancel(t *testing.T) {
 		t.Fatalf("expected first-token timeout detection via context cause")
 	}
 }
-
 
 func TestIsRequestTimeoutNotClientCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())

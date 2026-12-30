@@ -497,7 +497,7 @@ func (ra *relayAttempt) sendRequest(req *http.Request) (*http.Response, error) {
 			ra.closeFirstTokenBudget()
 			return nil, timeoutErr
 		}
-		if isClientCancellation(req.Context(), err) {
+		if isClientCancellation(ra.requestContext(), err) {
 			log.Infof("request canceled before upstream response: %v", err)
 		} else {
 			log.Warnf("failed to send request: %v", err)

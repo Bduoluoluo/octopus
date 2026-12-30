@@ -24,6 +24,7 @@ type compactCall struct {
 	v2       bool
 	probe    bool
 	attempt  *relayAttempt
+	trace    *compactTrace
 }
 
 func (call compactCall) prepare(ctx context.Context, channel *model.Channel, key string, body []byte, headers http.Header) (*http.Request, error) {
@@ -65,14 +66,20 @@ func (call compactCall) run(ctx context.Context, channel *model.Channel, key str
 	cacheKey := compactCacheKey{channel.ID, cfg.Model, call.v2}
 	fingerprint := compactFingerprint(channel)
 	auto := call.mode == "" || call.mode == model.CompactModeAuto
-	if call.mode != model.CompactModeCompatible && !(auto && cacheKey.unsupported(fingerprint)) {
+	var summaryReason string
+	switch {
+	case call.mode == model.CompactModeCompatible:
+		summaryReason = "configured"
+	case auto && cacheKey.unsupported(fingerprint):
+		summaryReason = "cached_unsupported"
+	default:
 		if call.v2 {
 			req.Header.Set("Accept", "text/event-stream")
 			const beta = "X-Codex-Beta-Features"
 			req.Header.Set(beta, mergeBetaHeader(req.Header.Get(beta), "remote_compaction_v2"))
 		}
 		result := compactResult{sent: sent, cacheKey: cacheKey}
-		err = call.send(&result, channel, req)
+		err = call.send(&result, channel, req, "")
 		if err == nil {
 			if auto {
 				cacheKey.remember(fingerprint, true)
@@ -87,6 +94,10 @@ func (call compactCall) run(ctx context.Context, channel *model.Channel, key str
 		}
 		if !auto {
 			return result, err
+		}
+		summaryReason = "unsupported"
+		if errors.Is(err, errNoCompaction) {
+			summaryReason = "no_compaction"
 		}
 	}
 
@@ -110,13 +121,14 @@ func (call compactCall) run(ctx context.Context, channel *model.Channel, key str
 	}
 	shared.SetRequestBody(fallback, summary)
 	result := compactResult{sent: summary, summary: true}
-	err = call.send(&result, channel, fallback)
+	err = call.send(&result, channel, fallback, summaryReason)
 	return result, err
 }
 
 var errNoCompaction = errors.New("completed response contained no usable compaction item")
 
-func (call compactCall) send(r *compactResult, channel *model.Channel, req *http.Request) error {
+func (call compactCall) send(r *compactResult, channel *model.Channel, req *http.Request, reason string) error {
+	call.trace.beginCall(r.path(), reason)
 	var response *http.Response
 	var err error
 	if call.attempt != nil {
@@ -129,6 +141,7 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 	}
 	defer response.Body.Close()
 	r.header, r.status = response.Header, response.StatusCode
+	call.trace.headers(r.status)
 	if r.status < 200 || r.status >= 300 {
 		r.body, err = io.ReadAll(io.LimitReader(response.Body, 32<<10))
 		if err != nil {
@@ -140,7 +153,10 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 	case r.summary || call.v2:
 		// An ordinary answer, a partial stream and an actual compaction
 		// can all start with HTTP 200. Inspect the complete result first.
-		output, err := readCompactOutput(response, call.attempt.stopFirstTokenTimer)
+		output, err := readCompactOutput(response, func() {
+			call.attempt.stopFirstTokenTimer()
+			call.trace.firstOutput()
+		})
 		if err != nil {
 			if call.attempt != nil {
 				if timeout := call.attempt.firstTokenTimeoutIfNeeded(req.Context(), err); timeout != nil {
@@ -149,6 +165,8 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 			}
 			return err
 		}
+		call.attempt.stopFirstTokenTimer()
+		call.trace.completed(len(output.Output) > 0)
 		if r.summary {
 			if err := output.wrapSummary(call); err != nil {
 				return err
@@ -175,6 +193,9 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 	r.body = newCacheRatioOverride(channel).rewriteJSON(r.body)
 	if err := json.Unmarshal(r.body, &r.compact); err != nil {
 		return fmt.Errorf("invalid compact response: %w", err)
+	}
+	if !call.v2 && !r.summary {
+		call.trace.completed(len(r.compact.Output) > 0)
 	}
 	if !call.v2 && !r.summary && !r.compact.hasCompaction() {
 		if (r.compact.Object == "response" || r.compact.Object == "response.compaction") && r.compact.Output != nil {

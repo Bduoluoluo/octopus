@@ -34,6 +34,7 @@ const (
 	SettingKeyAutoGroupCreateMissingEnabled    SettingKey = "auto_group_create_missing_enabled"    // 精确匹配时是否为缺失的模型自动创建对外分组
 	SettingKeyAutoGroupNormalizeEnabled        SettingKey = "auto_group_normalize_enabled"         // 精确匹配时是否归一化模型名（去前缀/日期后缀）
 	SettingKeyRelayRequestTimeout              SettingKey = "relay_request_timeout"                // 非流式上游请求超时(秒)，0=不限制
+	SettingKeyCompactFirstOutputTimeout        SettingKey = "compact_first_output_timeout"         // V2 流式压缩首个输出超时（秒），0 继承对外分组
 	SettingKeyJWTSecret                        SettingKey = "jwt_secret"                           // JWT 签名密钥（自动生成）
 	SettingKeyStatsSiteModelBackfilled         SettingKey = "stats_site_model_backfilled"          // 站点渠道小时聚合是否已回填历史日志
 	SettingKeyOutlierRetireEnabled             SettingKey = "outlier_retire_enabled"               // 被动离群退役(POR)总开关
@@ -81,7 +82,8 @@ func DefaultSettings() []Setting {
 		{Key: SettingKeyAutoGroupCreateMissingEnabled, Value: "false"}, // 默认不自动创建缺失对外分组
 		{Key: SettingKeyAutoGroupNormalizeEnabled, Value: "false"},     // 默认不归一化模型名
 		{Key: SettingKeyRelayRequestTimeout, Value: "0"},               // 默认非流式不设总超时（依赖客户端 context）
-		{Key: SettingKeyJWTSecret, Value: ""},                          // 为空时自动生成
+		{Key: SettingKeyCompactFirstOutputTimeout, Value: "0"},
+		{Key: SettingKeyJWTSecret, Value: ""}, // 为空时自动生成
 		{Key: SettingKeyStatsSiteModelBackfilled, Value: "false"},
 		{Key: SettingKeyOutlierRetireEnabled, Value: "false"}, // 默认关闭被动离群退役，保守上线
 		{Key: SettingKeyOutlierRetireInterval, Value: "2"},    // 默认每 2 分钟评估一次
@@ -124,7 +126,7 @@ func (s *Setting) Validate() error {
 		SettingKeyOutlierReapMinutes, SettingKeyOutlierCFRecoverMinutes:
 		// 时间窗/样本/连击/间隔等：0 或负值无意义，下限为 1。
 		return validateIntMin(s.Value, 1)
-	case SettingKeySSEHeartbeatInterval, SettingKeySSEPreStreamHeartbeatDelay, SettingKeyRelayRequestTimeout:
+	case SettingKeySSEHeartbeatInterval, SettingKeySSEPreStreamHeartbeatDelay, SettingKeyRelayRequestTimeout, SettingKeyCompactFirstOutputTimeout:
 		value, err := strconv.Atoi(s.Value)
 		if err != nil {
 			return fmt.Errorf("setting value must be an integer")

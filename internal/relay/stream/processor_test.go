@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -311,6 +312,55 @@ func (s *blockingStreamSource) ReadEvent(ctx context.Context) ([]byte, error) {
 func (s *blockingStreamSource) Close() error {
 	s.closed = true
 	return nil
+}
+
+type heartbeatTestSource struct{ events chan string }
+
+func (s heartbeatTestSource) ReadEvent(ctx context.Context) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case data, ok := <-s.events:
+		if !ok {
+			return nil, io.EOF
+		}
+		return []byte(data), nil
+	}
+}
+
+func (s heartbeatTestSource) Close() error { return nil }
+
+func TestHeartbeatFollowsDownstreamIdleTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := heartbeatTestSource{events: make(chan string)}
+		writer := newMockStreamWriter()
+		processor := NewStreamProcessor(StreamConfig{
+			Source: source, Writer: writer, Context: t.Context(), HeartbeatInterval: 15 * time.Second,
+			Transform: func(_ context.Context, data []byte) ([]byte, error) {
+				if string(data) == "filtered" {
+					return nil, nil
+				}
+				return data, nil
+			},
+		})
+		done := make(chan error, 1)
+		go func() { done <- processor.Run() }()
+		for range 3 {
+			time.Sleep(10 * time.Second)
+			source.events <- "output"
+			synctest.Wait()
+		}
+		time.Sleep(10 * time.Second)
+		source.events <- "filtered"
+		time.Sleep(21 * time.Second)
+		close(source.events)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := writer.buffer.String(); got != "outputoutputoutput:\n\n:\n\n" {
+			t.Fatalf("expected three active writes followed by two idle heartbeats: %q", got)
+		}
+	})
 }
 
 func TestStreamProcessor_TerminalEventDetection(t *testing.T) {

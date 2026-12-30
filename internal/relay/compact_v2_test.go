@@ -156,8 +156,21 @@ func TestCompactV2SummaryRoundTrip(t *testing.T) {
 					w.WriteHeader(500)
 				}
 			})
+			nextLog := subscribeCompactLog(t)
 			response := postCompactV2(compactV2Request)
 			item := readCompactV2Item(t, response)
+			trace := nextLog().Compact
+			require.Len(t, trace.Calls, 2)
+			require.Equal(t, "native", trace.Calls[0].Path)
+			require.Equal(t, "summary", trace.Calls[1].Path)
+			if reason == "unsupported" {
+				require.Equal(t, "unsupported", trace.Calls[1].Reason)
+				require.Nil(t, trace.Calls[0].CompletedMS)
+			} else {
+				require.Equal(t, "no_compaction", trace.Calls[1].Reason)
+				require.NotNil(t, trace.Calls[0].CompletedMS)
+			}
+			require.NotNil(t, trace.Calls[1].FirstOutputMS)
 			require.Contains(t, string(item), compactEnvelopePrefix)
 			require.NotContains(t, response.Body.String(), "wrong answer")
 			require.NotContains(t, response.Body.String(), "Notebook color:")
