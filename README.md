@@ -1,191 +1,370 @@
-# Octopus
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/public/logo-dark.svg">
+    <img src="web/public/logo.svg" width="80" height="80" alt="">
+  </picture>
+</p>
 
-Route groups allow the same public model name to use different upstream channels. Assign each API key to one route group in Settings. Existing routes and keys are migrated to the undeletable `default` group. Reassign any bound API keys before deleting a custom group, which also deletes its routes.
+<h1 align="center">Octopus</h1>
 
-Each route group has independent auto-group settings: channel matching, projected-channel defaults, missing model creation, and model name normalization. Legacy settings belong to `default`; other groups start with auto-group disabled. Channel sync applies each group's own rules.
+<p align="center">A self-hosted LLM gateway for accessing multiple model providers through one API.</p>
 
-LLM API aggregation, protocol conversion, and load balancing.
+<p align="center">
+  <strong>English</strong> · <a href="README_zh.md">简体中文</a>
+</p>
 
-Runtime protocols: OpenAI Chat Completions, OpenAI Responses and Anthropic Messages. Responses WebSocket and `/v1/responses/compact` remain available. Historical Gemini/Volcengine/Embedding channels remain readable but cannot be created or enabled; independent Images endpoints are removed. Models from those vendors remain usable through the three supported protocols.
+[Quick start](#quick-start) · [First request](#first-request) · [API](#client-api) · [Routing](#routes-and-channels) · [Compaction](#codex-remote-compaction) · [Operations](#configuration-and-operations) · [Troubleshooting](#troubleshooting) · [Development](#development-and-builds)
 
-Migration source, capability boundaries and validation: [protocol migration](docs/protocol-migration.md).
+Octopus translates between protocols, balances traffic and handles failover. Keep the same model name in your client while you switch providers, adjust traffic weights or route different access keys to different channels in the dashboard.
 
-[简体中文](README_zh.md)
+Octopus supports **OpenAI Chat Completions, OpenAI Responses and Anthropic Messages**, including Responses over WebSocket and Codex remote compaction. The Go binary includes the dashboard.
 
-## Remote compaction in v2.3.0
+## Quick start
 
-Choose a mode in the OpenAI Responses channel editor or projected channel advanced settings. Octopus accepts Codex `compaction_trigger` items over HTTP or WebSocket on `/v1/responses` and retains the standalone `/v1/responses/compact` endpoint. Compaction uses HTTP upstream. Regular turns keep their configured transport.
+Choose one way to start Octopus. The Docker image and compiled binary run without a local Go or Node.js installation.
+
+### Docker
+
+Run this command in the directory where you want to keep your data. It binds the service to localhost and mounts the local `data/` directory into the container.
+
+```sh
+docker run -d --name octopus --restart unless-stopped -p 127.0.0.1:8080:8080 -v "${PWD}/data:/app/data" ghcr.io/bduoluoluo/octopus:latest
+```
+
+<details>
+<summary>Use the repository's Docker Compose file</summary>
+
+The [Compose file](docker-compose.yml) uses the same image and mounts `./data` at `/app/data`. Its default port mapping is `8080:8080`. For local-only access, change the mapping to `127.0.0.1:8080:8080` before starting the service.
+
+```sh
+git clone https://github.com/Bduoluoluo/octopus.git
+cd octopus
+docker compose up -d
+docker compose logs --tail 50 octopus
+```
+
+To upgrade, back up your data, then run `docker compose pull` followed by `docker compose up -d` in the repository root.
+
+</details>
+
+<details>
+<summary>Run a compiled binary</summary>
+
+Start Octopus from the same working directory each time. Run `.\octopus.exe start` in Windows PowerShell or `./octopus start` on Linux or macOS. The service listens on `0.0.0.0:8080` by default. For local-only access, set `OCTOPUS_SERVER_HOST` to `127.0.0.1` before starting it.
+
+To compile your own binary, see [Development and builds](#development-and-builds).
+
+</details>
+
+### First sign-in
+
+Open <http://127.0.0.1:8080> and sign in with username `admin` and password `admin`. **Change the password before allowing remote access.**
+
+On first startup, Octopus creates `data/config.json` and uses SQLite at `data/data.db` by default. Keep the entire [`data/` directory](#data-and-backups) when upgrading, migrating or replacing a container.
+
+## First request
+
+This example uses a provider that supports OpenAI Responses. Once configured, your client needs only the Octopus address, an access key and the public model name `demo`.
+
+| Step | In the dashboard |
+| --- | --- |
+| 1. Add a channel | Open **Channels** and create an enabled `OpenAI Response` channel. Enter the provider's base URL (for example, `https://provider.example/v1`) and **source key**. Select an available model. |
+| 2. Create a route | Under **Routes**, select the `default` route group. Create a **public group** named `demo`, add the channel and upstream model from step 1, then save. |
+| 3. Create an access key | Under **Settings → API Keys**, create an enabled **access key** (`sk-octopus-…`) bound to `default`. If you use a model allowlist, include `demo`. |
+
+Set the `OCTOPUS_API_KEY` environment variable in your client terminal to the new access key. This Bash example lists visible models, then makes a potentially billable request to the provider.
+
+```bash
+base=http://127.0.0.1:8080/v1
+curl -sS "$base/models" -H "Authorization: Bearer $OCTOPUS_API_KEY"
+
+curl -sS "$base/responses" \
+  -H "Authorization: Bearer $OCTOPUS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"demo","input":"Reply with OK.","stream":false}'
+```
+
+<details>
+<summary>Windows PowerShell example</summary>
+
+```powershell
+$base = "http://127.0.0.1:8080/v1"
+$headers = @{ Authorization = "Bearer $env:OCTOPUS_API_KEY" }
+(Invoke-RestMethod -Uri "$base/models" -Headers $headers).data
+
+$body = '{"model":"demo","input":"Reply with OK.","stream":false}'
+Invoke-RestMethod -Method Post -Uri "$base/responses" -Headers $headers -ContentType "application/json" -Body $body
+```
+
+</details>
+
+Look for an entry with `id` set to `demo` in the first response's `data` array. The second request should return a model reply. Open **Traffic** to see which channel and model handled it, how long it took and how many tokens it used.
+
+## Client API
+
+Set the base URL of an OpenAI-compatible client to `http://127.0.0.1:8080/v1`. The table shows full paths. If your client appends `/v1` automatically, supply only the server root.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/models` | List models permitted by the access key's route group and model rules |
+| `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
+| `POST` | `/v1/responses` | OpenAI Responses, including streaming and `compaction_trigger` |
+| `GET` | `/v1/responses` | Upgrade to a Responses WebSocket connection |
+| `POST` | `/v1/responses/compact` | Standalone compaction with a JSON response |
+| `POST` | `/v1/messages` | Anthropic Messages |
+
+Use `Authorization: Bearer <access-key>` for OpenAI requests and `x-api-key: <access-key>` for Anthropic requests. Send JSON for POST requests. Both formats use an Octopus access key. Keep the provider's source key in the channel configuration.
+
+Existing Gemini, Volcengine and Embedding channels remain visible. Creating or enabling those channel types is disabled. Standalone Images endpoints have been removed. You can still access a provider's models if the provider exposes a supported protocol. See the [protocol migration notes](docs/protocol-migration.md).
+
+## Routes and channels
+
+**The access key selects a route group. The request's `model` selects a public group within it.** For example, development and production route groups can each expose `demo` and send traffic to different providers. Switch access keys to switch route groups.
+
+| Object | Purpose |
+| --- | --- |
+| Route group | An independent set of model routes and auto-grouping rules. Each access key belongs to one route group. |
+| Public group | The model name clients request. Each member pairs a channel with an upstream model. Choose round robin, random, failover or weighted routing. |
+| Channel | A provider protocol, base URL, source keys and models. Create one manually or sync a site account to generate projected channels. |
+
+Existing routes and keys migrate to the permanent `default` route group. Deleting a custom route group also deletes its routes. Reassign its access keys first.
+
+### Selection and retries
+
+1. Octopus selects a channel using the public group's policy and session preferences. It tries the session's preferred source key first.
+2. If the key fails, Octopus tries the remaining available keys on that channel in ascending ID order before switching channels.
+3. With **Same-Channel Retry** enabled, later rounds revisit only keys with retryable failures in the previous round, such as rate limits, server errors or connection failures. The round limit includes the initial pass. Failover stops once Octopus writes response content. SSE heartbeats do not count as content.
+
+<details>
+<summary>Auto-grouping, model tests and advanced channel settings</summary>
+
+- **Auto-grouping** settings are independent for each route group. They cover channel matching, defaults for projected channels, creating missing groups on exact matches and model name normalization. Existing settings migrate to `default`. New route groups start with auto-grouping off. Sync applies each group's rules. Turning off auto-grouping keeps existing members.
+- **Model tests** run individually or in batches and use only the selected source key. Standard tests and group probes for OpenAI Chat and Responses channels stream from `/v1/responses` using `hi` and bundled Codex instructions. The default timeout is 10 seconds. Anthropic channels use Messages. Tests and probes make real requests and may incur charges.
+- Enable **group health checks** in **Settings → Reliability**. In failover mode, **Run** stops at the first successful candidate and **Full Probe** continues through the rest. Other modes check all candidates. Both respect each channel's skip setting.
+- **Prompt Suffix** appends text to the last user message, preserving whitespace. Multimodal messages get a final text block. Tests and probes also use the suffix. Leave it empty to disable it. Octopus skips it for requests without user messages or with only tool results. Retries apply it once, and each channel uses its own suffix.
+- **Custom cache percentage** is off by default. Choose a range from 0–100% for a random percentage per request, or set equal bounds for a fixed value. Cache reads round down and can use only the input remaining after cache writes. Missing input counts stay missing. This changes client-visible usage and local cost estimates while leaving upstream caching and charges unchanged.
+
+</details>
+
+See the [routing guide](docs/MODEL_ROUTING.md) and [glossary](docs/TERMINOLOGY.md) for more detail. Both are in Chinese.
+
+## Codex remote compaction
+
+Choose a mode in the **OpenAI Response channel editor** or the **advanced settings for a projected channel**. Octopus accepts V2 compaction over HTTP or WebSocket at `/v1/responses` and standalone requests at `/v1/responses/compact`. Compaction uses HTTP upstream. Regular turns keep their configured transport.
 
 | Mode | Behavior |
 | --- | --- |
-| Auto (default) | Try native compaction first. If the provider explicitly rejects compaction, answers normally or returns a completed empty output, request a summary with the same channel, source key and model. |
-| Force native | Use only native compaction with the existing channel and source key failover policy. |
-| Force compatibility | Skip the native attempt and summarize via the upstream `/responses` endpoint. |
+| Automatic (default) | Try native compaction first. If the provider explicitly rejects the operation, replies normally or returns a completed empty output, generate a summary using the same channel, source key and model. |
+| Force native | Use native compaction only, with the existing key and channel failover policy. |
+| Force compatibility | Skip the native attempt and request a text summary from the provider's `/responses` endpoint. |
 
-Auto caches capability per channel, upstream model and endpoint for 24 hours in memory. Restarting the process or changing the upstream URL, keys, custom headers or parameter overrides resets the decision. Authentication, throttling, timeouts and transient failures keep their existing handling. A provider that ignores the trigger may charge for both calls.
+Automatic mode caches capability decisions for 24 hours per channel, upstream model and endpoint. A restart or changes to the upstream URL, source keys, custom headers or parameter overrides reset the decision. Authentication failures, rate limits, timeouts and transient errors do not trigger a summary fallback. A fallback can result in two billable calls.
 
-Run the direct and compatibility tests in Model test to compare the results. The direct test bypasses the cache, checks native V2 and refreshes the capability record for a saved channel. The compatibility test forces summarization. Both ask the model to recall a random verification code in a follow-up with only the checkpoint for context. Each test uses up to two potentially billable calls per model under one timeout.
+In **Model Test**, **Compact · Direct** bypasses the cache and refreshes the saved channel's native V2 capability record. **Compact · Compatible** forces summarization. Both send a follow-up with only the checkpoint for context and ask the model to recall a random verification code. Each test makes up to two requests per model under one timeout.
 
-### Long compactions and request logs
+### Long waits and SSE heartbeats
 
-V2 buffers upstream events and validates the result before writing it downstream so it can safely fall back to a summary. This can put the downstream first token time (`ftut`) close to the total duration. Open a log entry to see headers, first output and completion for each upstream call, plus the first downstream write and its outcome. All times are relative to request start. First output and completion can coincide when the provider sends only a final snapshot. A successful write means the server observed no write error.
+| Settings section | Option | Default | Effect |
+| --- | --- | --- | --- |
+| Network & Service | First SSE heartbeat delay | 0 s | Time to the first heartbeat while waiting for a stream or V2 result. Zero disables early heartbeats. |
+| Network & Service | Idle SSE heartbeat interval | 0 s | Time the downstream connection can stay idle before a heartbeat. Zero disables all SSE heartbeats. |
+| Reliability | Streaming V2 first output timeout | 0 s | Applies to each upstream call, including WebSocket ingress. Zero inherits the public group's first token timeout. |
 
-- In network settings, configure the first SSE heartbeat delay and the idle interval separately. For example, use 5 seconds and 15 seconds. Both must be positive to send heartbeats while waiting for V2 compaction. An interval of 0 disables all SSE heartbeats. Existing settings are preserved.
-- Heartbeats apply only to HTTP streaming. They have their own counter and do not affect first token time or usage. The first heartbeat commits HTTP 200. Later errors arrive as SSE events and the log records the actual compaction path.
-- In reliability settings, optionally override the time to first output for each upstream call during streaming V2 compaction, including WebSocket ingress. A value of 0 inherits the public group's first token timeout.
+If HTTP streaming compactions disconnect after a consistent wait, try a **5-second first delay and a 15-second idle interval**. Both must be positive to send heartbeats while waiting for compaction. Heartbeats do not count toward first token time or token usage. The first heartbeat commits HTTP 200, so later errors arrive as SSE events. WebSocket and non-streaming JSON clients do not receive SSE heartbeats.
 
-**Deployment**  The first compatible summary creates `data/compact.key`. Persist and back up this file separately from database exports and share it across replicas. Compatible summaries are bound to the original access key and public group name. They must return through Octopus with that same key file. Losing the file or changing the access key or group name makes the checkpoint unreadable. Native checkpoints remain provider-specific. Text summaries may omit details and the source history must fit in a regular model request.
+### Reading a compaction log
 
-## Requirements
+Open a compaction entry in **Traffic**. Compare the HTTP status, headers, first output and completion time of each native or summary call with the first downstream write, heartbeat count and failure stage. All timestamps are relative to the start of the same request.
 
-Go 1.25+, Node.js 22, pnpm 11.1.2.
+V2 buffers upstream events and validates the complete result before writing it downstream so it can fall back to a summary. This can put downstream first token time (`ftut`) close to total duration. If the provider sends only a final snapshot, upstream first output and completion can also coincide. “Server write complete” means the write and flush reported no error. Check the client logs to confirm parsing.
 
-```powershell
-npm.cmd install -g pnpm@11.1.2
+## Configuration and operations
+
+### Data and backups
+
+| File | Purpose |
+| --- | --- |
+| `data/config.json` | Service configuration created on first startup. Use `start --config <path>` to select an existing file. |
+| `data/data.db` | Default SQLite database for channels, routes, keys, settings and statistics |
+| `data/compact.key` | Key created with the first compatible summary. Database exports omit this file. |
+| `data/model-prices.cache` | Last verified pricing catalog |
+
+**Compatible summaries require the original `compact.key`, access key and public group name.** Share the same key file across replicas. Losing the file or changing the access key or group name makes existing summaries unreadable. Native checkpoints remain provider-specific. Text summaries may lose details, and the source history must fit in a regular request.
+
+Keep the same working directory across restarts. For SQLite, stop Octopus and back up the entire `data/` directory. Back up an external database separately.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OCTOPUS_SERVER_HOST` | `0.0.0.0` | Listen address |
+| `OCTOPUS_SERVER_PORT` | `8080` | Shared dashboard and API port |
+| `OCTOPUS_DATABASE_TYPE` | `sqlite` | Accepts `sqlite`, `mysql`, `postgres` and `postgresql` |
+| `OCTOPUS_DATABASE_PATH` | `data/data.db` | SQLite file path or external database connection string |
+| `OCTOPUS_DEBUG` | Off | Set to `true` for development. Keep disabled in production. |
+
+### Logs, resource limits and costs
+
+**Traffic** defaults to manual refresh. Optional live updates pause when you filter logs or switch to a background tab. Configure the following options under **Settings → Data Management**.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| Log content | Metadata only | Save bodies on failure or for every request. Changes apply to new logs. Errors may contain upstream excerpts. |
+| Log retention | 7 days | The default SQLite size limit is 1024 MiB. When exceeded, Octopus removes the oldest half of relay logs and keeps channels, keys and statistics. |
+| HTTP Responses replay | 32 MiB, 30 minutes | Evicts the least recently used records first. A shorter route lifetime takes precedence. Set capacity to 0 to disable local replay. |
+| In-flight request body budget | 128 MiB | Limits the combined size of raw requests in progress. Zero disables the limit. Protocol conversion, connections and database caches use additional memory. |
+
+<details>
+<summary>How Octopus estimates costs</summary>
+
+- Octopus loads the bundled price catalog and verified local cache. It checks the [remote catalog](https://github.com/Wei-Shaw/model-price-repo) at startup and every 10 minutes. A changed checksum triggers a download. Failed updates leave the last usable prices in place. Legacy manual prices are retired. Background sync continues on its configured schedule.
+- **Traffic** shows the billing model, service tier and long-context status. Octopus uses provider-reported usage and estimates missing input counts. Requests without a matching price still run and display a zero cost with a missing-price notice.
+- The final outbound tier sets the ceiling. An explicit upstream downgrade can reduce it. Context length includes cache reads and writes. Long-context rates apply to the whole request once it meets the model's threshold.
+- `priority` and `fast` use priority prices or a model multiplier, typically 2× and 2.5× for GPT-5.5. `flex` uses a dedicated price or half price.
+- `ultrafast` depends on the model and request time. For example, Octopus estimates GPT-6.2 Sol and Astra at 3× before 08:00 UTC on March 1, 2027 and 6× from then on. See the [billing implementation](internal/price/billing.go) for exact rules. Provider invoices determine actual charges.
+
+</details>
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Listing models returns `401` | Check that you sent an Octopus access key (`sk-octopus-…`). Verify that the key is enabled, unexpired and within its cost limit. |
+| Empty model list or model not found | Check the key's route group, model access rules and the spelling of the public group name in `model`. |
+| A listed model fails to respond | Confirm that the public group has an enabled channel, an active source key and an available model. Built-in OpenAI probes also require Responses support. |
+| Model mismatch badge | Hover to compare the model sent upstream with the model the provider returned. A normal route alias does not trigger the badge. The client receives the requested name. Earlier logs are unchanged. |
+| Disconnection during compaction | Review the [failure stage and heartbeat count](#reading-a-compaction-log), then check reverse proxy idle timeouts and response buffering. A downstream disconnect can come from the proxy. |
+| Continuation returns `409` | Local replay may have expired, been evicted or been disabled. Start a new conversation if the original upstream session is also unavailable. |
+| HTTP `429` | Check the access key's requests-per-minute limit and upstream rate limits. Follow `Retry-After` when present. |
+| HTTP `413` or `503` | A single request over the body budget returns `413`. For `503` with a busy body budget, follow `Retry-After`. For other `503` responses, check available channels and provider status. |
+
+## Development and builds
+
+Source builds require **Go 1.25+, Node.js 22 and pnpm 11.1.2**. Install the pinned package manager with `npm install -g pnpm@11.1.2`. Start each section from the repository root. Windows PowerShell users can use `npm.cmd` and `pnpm.cmd`.
+
+```sh
 git clone https://github.com/Bduoluoluo/octopus.git
 cd octopus
 ```
 
-## Local Development
+Open <http://localhost:3000> for the live development UI. Port `8080` serves the API and the embedded static UI. Debug mode permits requests from `http://localhost:3000` and `http://127.0.0.1:3000`. Add other ports or HTTPS origins to the CORS allowlist.
 
-Use two terminals.
+<details>
+<summary>Local development on Windows PowerShell</summary>
 
-Frontend:
+Start the backend in the first terminal.
 
 ```powershell
-cd web
+$env:OCTOPUS_SERVER_HOST = "127.0.0.1"
+$env:OCTOPUS_DEBUG = "true"
+go run . start
+```
+
+Start the frontend in the second terminal.
+
+```powershell
+Set-Location web
 pnpm.cmd install --frozen-lockfile
 $env:NEXT_PUBLIC_API_BASE_URL = "http://127.0.0.1:8080"
 pnpm.cmd dev
 ```
 
-Backend, from the repository root:
+</details>
 
-```powershell
-$env:OCTOPUS_SERVER_HOST = "127.0.0.1"
-$env:OCTOPUS_DEBUG = "true"
-go run main.go start
+<details>
+<summary>Local development on Linux or macOS</summary>
+
+Start the backend in the first terminal.
+
+```bash
+OCTOPUS_SERVER_HOST=127.0.0.1 OCTOPUS_DEBUG=true go run . start
 ```
 
-Open <http://localhost:3000>. Port 8080 is the backend API and serves the bundled frontend, not the live development frontend.
+Start the frontend in the second terminal.
 
-Linux/macOS: replace `pnpm.cmd` with `pnpm`, and use `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080 pnpm dev` for the frontend and `OCTOPUS_SERVER_HOST=127.0.0.1 OCTOPUS_DEBUG=true go run main.go start` for the backend.
+```bash
+cd web
+pnpm install --frozen-lockfile
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080 pnpm dev
+```
 
-Debug mode allows localhost development origins on port 3000. Configure the CORS allowlist for other ports or HTTPS. Do not enable debug mode in production.
+</details>
 
-## Build and Run
+<details>
+<summary>Build a standalone binary with the dashboard</summary>
 
-Stop development services first. Use a fresh terminal in the repository root; run each step only after the previous one succeeds.
+Stop development servers and run each step in order in a fresh terminal. The frontend exports to `web/out/`. Go embeds the files in `static/out/` at compile time. Repeat both steps after frontend changes. For a clean rebuild, clear old generated assets under `static/out/` and keep `.keep` and `static/static.go`.
 
-Windows PowerShell:
+**Windows PowerShell**
 
 ```powershell
-cd web
+Set-Location web
 pnpm.cmd install --frozen-lockfile
 $env:NEXT_PUBLIC_API_BASE_URL = "."
 pnpm.cmd build
-cd ..
-if (Test-Path static/out) { Remove-Item -LiteralPath static/out -Recurse -Force }
-Copy-Item -LiteralPath web/out -Destination static/out -Recurse
-go build -o octopus.exe .
+Set-Location ..
+Copy-Item -Path .\web\out\* -Destination .\static\out -Recurse -Force
+go build -mod=readonly -o octopus.exe .
 $env:OCTOPUS_DEBUG = "false"
 .\octopus.exe start
 ```
 
-Linux/macOS:
+**Linux / macOS**
 
 ```bash
 cd web
 pnpm install --frozen-lockfile
 NEXT_PUBLIC_API_BASE_URL=. pnpm build
 cd ..
-rm -rf static/out
-cp -R web/out static/out
-go build -o octopus .
+cp -R web/out/. static/out/
+go build -mod=readonly -o octopus .
 OCTOPUS_DEBUG=false ./octopus start
 ```
 
-Replace only `static/out`, never the entire `static` directory. Rebuild both frontend and backend after frontend changes.
+</details>
 
-Open <http://localhost:8080>. The binary runs independently without Node.js or a separate frontend server.
+<details>
+<summary>Build a local Docker image</summary>
 
-## Docker
-
-Push a version tag such as `v1.0.1` to publish the matching images to GHCR:
-
-```text
-ghcr.io/bduoluoluo/octopus:latest
-ghcr.io/bduoluoluo/octopus:latest-alpine
-```
-
-The recommended release flow is:
+First build the frontend and copy it to `static/out/` as shown above. Run these commands in Linux, WSL or Git Bash.
 
 ```bash
-git add .
-git commit -m "Release v1.0.1"
-git push origin dev
-git tag v1.0.1
-git push origin v1.0.1
+arch=amd64
+mkdir -p "build/docker/linux/$arch"
+GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -mod=readonly -o "build/docker/linux/$arch/octopus" .
+docker build --platform "linux/$arch" --build-arg TARGETPLATFORM="linux/$arch" \
+  -f scripts/dockerfiles/Dockerfile.debian -t octopus:local .
 ```
 
-The tag push publishes `v1.0.1` and `v1.0.1-alpine`, and also updates `latest` and `latest-alpine` for stable tags. Prerelease tags such as `v1.0.1-rc.1` do not update `latest`. Ordinary branch pushes do not publish a GHCR image. You can also run `Actions > Publish GHCR > Run workflow` and enter an existing version tag. The first package may be private by default; set its visibility to `Public` in GitHub Packages before pulling without login. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` permission.
+Set `arch=arm64` for ARM64. For Alpine, use [Dockerfile.alpine](scripts/dockerfiles/Dockerfile.alpine). A multi-platform build needs binaries in both `build/docker/linux/amd64/octopus` and `build/docker/linux/arm64/octopus`. To run the image, replace the image name in [Quick start](#quick-start) with `octopus:local`.
 
-Pull and run the published Debian image:
+</details>
 
-```bash
-docker pull ghcr.io/bduoluoluo/octopus:latest
-docker run -d --name octopus -v ./data:/app/data -p 8080:8080 ghcr.io/bduoluoluo/octopus:latest
-```
+<details>
+<summary>Pre-commit checks and image publishing</summary>
 
-Use `latest-alpine` for Alpine. Release-specific tags are also published as `v1.0.0` and `v1.0.0-alpine`; commit-specific tags use `sha-<commit>` and `sha-<commit>-alpine`.
+After installing frontend dependencies, run these checks and review the [contributing guide](CONTRIBUTING.md).
 
-Build the frontend and Linux binary first, then build the image. Run these commands from a Linux shell, WSL, or Git Bash:
-
-```bash
+```sh
+go test -mod=readonly ./...
+go vet ./...
 cd web
-pnpm install --frozen-lockfile
-NEXT_PUBLIC_API_BASE_URL=. pnpm build
-cd ..
-rm -rf static/out
-cp -R web/out static/out
-mkdir -p build/docker/linux/amd64
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o build/docker/linux/amd64/octopus .
-docker build --build-arg TARGETPLATFORM=linux/amd64 -f scripts/dockerfiles/Dockerfile.debian -t octopus:local .
+pnpm exec tsc --noEmit
+pnpm lint
 ```
 
-For ARM64, replace `amd64` with `arm64` in the directory, Go build, and `TARGETPLATFORM` values. Use `Dockerfile.alpine` instead of `Dockerfile.debian` for Alpine. Run the local image with a persistent data volume:
+The [Publish GHCR workflow](.github/workflows/publish-ghcr.yml) builds Debian and Alpine images for `linux/amd64` and `linux/arm64` when you push a version tag. Ordinary branch pushes do not publish images. Under **Actions → Publish GHCR → Run workflow**, you can select an existing tag and choose whether to update the stable tags.
 
-```bash
-docker run -d --name octopus -v /path/to/data:/app/data -p 8080:8080 octopus:local
-```
+| Image tag | Debian | Alpine |
+| --- | --- | --- |
+| Latest stable | `latest` | `latest-alpine` |
+| Example version | `v2.4.0` | `v2.4.0-alpine` |
+| Specific commit | `sha-<commit>` | `sha-<commit>-alpine` |
 
-The Dockerfile expects the binary at `build/docker/linux/<architecture>/octopus`. A multi-platform Buildx image requires both the amd64 and arm64 binaries to be prepared first.
+Prereleases such as `v2.4.0-rc.1` leave `latest` and `latest-alpine` unchanged. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` permission. Check visibility in GitHub Packages after the first publication. Public packages allow anonymous pulls.
 
-## Login and Configuration
+</details>
 
-- Initial credentials: `admin` / `admin`. Change the password immediately.
-- Configuration: `data/config.json`, generated on first startup.
-- Default database: SQLite at `data/data.db`. Preserve and back up `data/`; start from the same working directory to reuse it.
-- Common variables: `OCTOPUS_SERVER_HOST`, `OCTOPUS_SERVER_PORT` (default `8080`), `OCTOPUS_DATABASE_TYPE`, and `OCTOPUS_DATABASE_PATH`.
-- In Settings > Data Management, configure log retention and the database size limit. When the limit is exceeded, the oldest half of relay logs is removed.
-- Channel editing supports single and batch model tests. These send real upstream requests and may incur charges.
-- Forwarding tries the session’s preferred key first, then other available keys in ascending ID order before switching channels. Same-channel retry repeats only keys with retryable failures from the previous round. The round limit includes the first pass. Failover stops once output reaches the client. Model tests still use only the selected key.
-- Channel editing > Advanced Settings > Prompt Suffix appends the configured text to the last user message before sending upstream. Spaces and line breaks are preserved; multimodal messages receive a final text block. Model tests and health checks use the suffix too. Leave empty to disable. Requests without user content, tool-output-only requests, and embeddings are skipped. Retries do not accumulate suffixes or carry them across channels.
-- Response model names are rewritten to the client's requested name. If the upstream returns a different model from the one sent upstream, new logs show a model mismatch badge with both names. Normal route aliases do not trigger this badge; older logs are not backfilled.
-- Custom cache percentage in channel editing is disabled by default. Set minimum and maximum percentages (0–100%); each request uses one random percentage, or a fixed value when the bounds match. Cache reads are rounded down, returned in the client's protocol, and used in local usage and cost statistics. This does not change upstream caching or charges. Existing cache writes are preserved, limiting cache reads to the remaining input. Missing input usage is not fabricated.
-- Model tests and group health probes for OpenAI Chat/Responses channels use streaming `/v1/responses` with `hi`, bundled Codex instructions, the selected model, and a default timeout of 10 seconds per request. The upstream must support Responses; other channel protocols are preserved.
-- In failover groups, Check stops after the first successful candidate; Full probe continues through the remaining candidates. Both check all candidates in other group modes and respect the channel's skip-health-probe setting.
+## License and credits
 
-## Automatic billing and resource limits
-
-- Channels has a dedicated navigation entry. Automatic pricing supersedes manual prices. Background synchronization keeps running with its existing configuration after removal of the scheduling panel.
-- Octopus starts with the embedded catalog and the last verified `data/model-prices.cache`. At startup and every ten minutes it checks the [price feed used by Sub2API](https://github.com/Wei-Shaw/model-price-repo). A changed checksum prompts a download. Failed updates leave the last usable prices in place.
-- Traffic details show the billed model, service tier and long-context status. Octopus uses upstream usage when available and estimates missing input counts. Requests with no matching price still run and show a zero cost and a missing-price notice. Local estimates can differ from provider invoices.
-- `priority` and `fast` use model-specific priority pricing or a multiplier, typically 2× and 2.5× for GPT-5.5. `ultrafast` depends on model and request time. For GPT-6.2 Sol and Astra it is 3× before 08:00 UTC on March 1, 2027 and 6× from then on. `flex` uses the published rate or half price. The final outbound tier sets the ceiling. An explicit upstream downgrade can reduce it. Context thresholds include cache reads and writes and apply to the whole request.
-- Traffic defaults to manual refresh. Optional live updates pause while filtering or in a hidden tab. New logs store metadata by default. Settings → Data Management can retain bodies on failure or for every request. Error messages may contain upstream excerpts. Existing logs follow the configured retention policy.
-- HTTP Responses replay defaults to an estimated 32 MiB with a 30-minute lifetime or a shorter route lifetime. It evicts the least recently used records first. Set its capacity to 0 to disable local replay. After eviction, expiration or disabling, a continuation can return 409 if the original upstream connection is unavailable. Start a new conversation in that case.
-- The in-flight request body budget defaults to 128 MiB. Oversized HTTP requests return 413. Temporary exhaustion returns 503 with a retry hint. Set 0 to disable this limit. Total process memory also includes protocol conversions, connection buffers and database caches.
-
-## License
-
-See [LICENSE](LICENSE). Based on [xuanli27/octopus](https://github.com/xuanli27/octopus); API adaptation derives from [looplj/axonhub](https://github.com/looplj/axonhub), billing rules follow [Sub2API](https://github.com/Wei-Shaw/sub2api/blob/v0.2.31/backend/internal/service/billing_service.go), and some legacy fallback prices come from [models.dev](https://github.com/sst/models.dev).
+Octopus builds on [xuanli27/octopus](https://github.com/xuanli27/octopus). See the project's [AGPL-3.0 license](LICENSE). Protocol adapters derive from [AxonHub](https://github.com/looplj/axonhub). See the [protocol notice](internal/protocol/NOTICE) and [transformer notice](internal/transformer/NOTICE). Billing rules draw on [Sub2API](https://github.com/Wei-Shaw/sub2api/blob/v0.2.31/backend/internal/service/billing_service.go). Some legacy fallback prices come from [models.dev](https://github.com/sst/models.dev).
