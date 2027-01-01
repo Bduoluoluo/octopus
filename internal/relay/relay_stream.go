@@ -32,35 +32,40 @@ func (ra *relayAttempt) handleStreamResponsePassthroughV2(ctx context.Context, r
 
 func (ra *relayAttempt) handleHTTPStream(ctx context.Context, response *http.Response, passthrough *model.PassthroughConfig) error {
 	response.Body = compatibleStreamBody(response)
+	ra.streamTerminal = false
 	cfg := stream.StreamConfig{
-		Context: ctx,
-		Source:  withCacheRatio(stream.NewFramedSSESource(response.Body, maxSSEEventSize), ra.channel, true),
+		Context:      ctx,
+		Source:       withCacheRatio(stream.NewFramedSSESource(response.Body, maxSSEEventSize), ra.channel, true),
+		TerminalSeen: func() bool { return ra.streamTerminal },
 	}
 	if passthrough == nil {
 		cfg.Transform = guardedStreamTransform(ra.transformStreamSSE, true)
 		cfg.OnEnd = ra.endProtocolStream
 	} else {
-		terminal := false
 		observe := func(frame model.StreamFrame) {
-			if terminal || len(passthrough.TerminalEvents) == 0 {
+			if ra.streamTerminal || len(passthrough.TerminalEvents) == 0 || len(frame.Data) == 0 {
 				return
 			}
+			// Match the decoder's precedence. A stale SSE name must not
+			// terminate a turn when the JSON still describes a delta.
 			kind := strings.TrimSpace(frame.Event)
-			if kind == "" {
-				var envelope struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(frame.Data, &envelope) != nil {
-					return
-				}
+			if _, possible := passthrough.TerminalEvents[kind]; kind != "" && !possible {
+				return
+			}
+			var envelope struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(frame.Data, &envelope) != nil {
+				return
+			}
+			if envelope.Type != "" {
 				kind = envelope.Type
 			}
-			_, terminal = passthrough.TerminalEvents[kind]
+			_, ra.streamTerminal = passthrough.TerminalEvents[kind]
 		}
 		cfg.Transform = guardedStreamTransform(func(ctx context.Context, data []byte) ([]byte, error) {
 			return ra.processStreamSSE(ctx, data, observe)
 		}, true)
-		cfg.TerminalSeen = func() bool { return terminal }
 		cfg.OnEnd = func(ctx context.Context) ([]byte, error) {
 			_, err := ra.finishProtocolStream(ctx, true)
 			return nil, err
@@ -80,6 +85,10 @@ func (ra *relayAttempt) runStream(cfg stream.StreamConfig) (resultErr error) {
 	defer ra.closeFirstTokenBudget()
 	defer ra.closeProtocolStream(&resultErr)
 	ra.heartbeat.Hand()
+	if ra.heartbeat != nil && ra.heartbeat.writeErr != nil {
+		_ = cfg.Source.Close()
+		return ra.heartbeat.writeErr
+	}
 	cfg.Writer = ra.getStreamWriter()
 	cfg.HeartbeatInterval = streamHeartbeatInterval()
 	if ra.firstTokenTimeOutSec > 0 && ra.firstTokenBudget == nil {
@@ -93,6 +102,9 @@ func (ra *relayAttempt) runStream(cfg stream.StreamConfig) (resultErr error) {
 	err := processor.Run()
 	if processor.PayloadWritten() {
 		ra.streamPayloadWritten.Store(true)
+	}
+	if errors.Is(err, errDownstreamWrite) {
+		return err
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "first token timeout") {
@@ -287,6 +299,12 @@ func (ra *relayAttempt) encodeInboundStreamEvents(ctx context.Context, events []
 		}
 		if event.Kind == model.StreamEventKindError {
 			return nil, newUpstreamResponseError(model.ErrorDetail{Message: "upstream stream error"}, 0)
+		}
+		// A Chat finish_reason or Anthropic message_delta can precede
+		// usage. Only Responses ends with a status-bearing message stop.
+		if event.Kind == model.StreamEventKindDone || (event.Kind == model.StreamEventKindMessageStop &&
+			(event.Status == "completed" || event.Status == "incomplete")) {
+			ra.streamTerminal = true
 		}
 	}
 	if len(events) == 0 {

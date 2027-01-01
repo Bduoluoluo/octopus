@@ -26,6 +26,7 @@ func (call compactCall) prepare(ctx context.Context, channel *model.Channel, key
 		return nil, err
 	}
 	if call.v2 {
+		helper.SetSSERequestHeaders(req.Header)
 		req.URL.Path = strings.TrimSuffix(req.URL.Path, "/compact")
 		if call.attempt != nil && call.attempt.internalRequest.Query != nil {
 			req.URL.RawQuery = call.attempt.internalRequest.Query.Encode()
@@ -77,6 +78,9 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 		return fmt.Errorf("failed to send compact request: %w", err)
 	}
 	defer response.Body.Close()
+	if call.v2 {
+		helper.DecodeSSEGzip(response)
+	}
 	r.header, r.status = response.Header, response.StatusCode
 	call.trace.headers(r.status)
 	if r.status < 200 || r.status >= 300 {

@@ -169,9 +169,7 @@ If HTTP streaming compactions disconnect after a consistent wait, try a **5-seco
 
 ### Reading a compaction log
 
-Open a compaction entry in **Traffic**. Compare the HTTP status, headers, first output and completion time of each native compaction call with the first downstream write, heartbeat count and failure stage. All timestamps are relative to the start of the same request.
-
-V2 buffers upstream events and validates the complete result before writing it downstream. This can put downstream first token time (`ftut`) close to total duration. If the provider sends only a final snapshot, upstream first output and completion can also coincide. “Server write complete” means the write and flush reported no error. Check the client logs to confirm parsing.
+In **Traffic**, compaction requests use the standard log layout with a **Compaction** badge next to the model name. V2 validates the complete result before sending it, so the first token time can be close to the total duration.
 
 ## Configuration and operations
 
@@ -227,7 +225,7 @@ Keep the same working directory across restarts. For SQLite, stop Octopus and ba
 | Empty model list or model not found | Check the key's route group, model access rules and the spelling of the public group name in `model`. |
 | A listed model fails to respond | Confirm that the public group has an enabled channel, an active source key and an available model. Built-in OpenAI probes also require Responses support. |
 | Model mismatch badge | Hover to compare the model sent upstream with the model the provider returned. A normal route alias does not trigger the badge. The client receives the requested name. Earlier logs are unchanged. |
-| Disconnection during compaction | Review the [failure stage and heartbeat count](#reading-a-compaction-log), then check reverse proxy idle timeouts and response buffering. A downstream disconnect can come from the proxy. |
+| Disconnection during compaction | Review the error and channel attempts in the [compaction log](#reading-a-compaction-log), then check reverse proxy idle timeouts and response buffering. |
 | Continuation returns `409` | Local replay may have expired, been evicted or been disabled. Start a new conversation if the original upstream session is also unavailable. |
 | HTTP `429` | Check the access key's requests-per-minute limit and upstream rate limits. Follow `Retry-After` when present. |
 | HTTP `413` or `503` | A single request over the body budget returns `413`. For `503` with a busy body budget, follow `Retry-After`. For other `503` responses, check available channels and provider status. |

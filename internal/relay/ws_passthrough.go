@@ -35,6 +35,16 @@ type wsUpstreamEventError struct {
 	frame   []byte
 }
 
+type wsErrorDetail struct {
+	Code    any    `json:"code"`
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+func (e *wsErrorDetail) present() bool {
+	return e != nil && (e.Message != "" || e.Type != "" || normalizeWSUpstreamErrorCode(e.Code) != "")
+}
+
 func (e *wsUpstreamEventError) Error() string {
 	if e == nil {
 		return ""
@@ -260,6 +270,8 @@ func (ra *relayAttempt) handleWSPassthroughStream(ctx context.Context, pc *poole
 				drainCtx, drainCancel := context.WithTimeout(context.Background(), wsPassthroughDrainTimeout)
 				defer drainCancel()
 				readCtx = drainCtx
+			} else if ra.metrics.FirstTokenTime.IsZero() && streamEventHasContent(data, "") {
+				ra.metrics.SetFirstTokenTime(time.Now())
 			}
 			ra.streamPayloadWritten.Store(true)
 		}
@@ -302,23 +314,15 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 		Model       string          `json:"model"`
 		ServiceTier string          `json:"service_tier"`
 		Status      json.RawMessage `json:"status"`
-		Error       *struct {
-			Code    any    `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-		Response *struct {
+		Error       *wsErrorDetail  `json:"error"`
+		Response    *struct {
 			ID          string                         `json:"id"`
 			Model       string                         `json:"model"`
 			ServiceTier string                         `json:"service_tier"`
 			Status      string                         `json:"status"`
 			Output      json.RawMessage                `json:"output"`
 			Usage       *openaiOutbound.ResponsesUsage `json:"usage"`
-			Error       *struct {
-				Code    any    `json:"code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
+			Error       *wsErrorDetail                 `json:"error"`
 		} `json:"response"`
 		Usage *openaiOutbound.ResponsesUsage `json:"usage"`
 	}
@@ -341,7 +345,7 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 	if event.Usage != nil {
 		stats.Usage = event.Usage.ToLLMUsage()
 	}
-	if event.Error != nil && (event.Error.Message != "" || event.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Error.Code) != "") {
+	if event.Error.present() {
 		stats.Error = &wsUpstreamEventError{Status: status, Code: normalizeWSUpstreamErrorCode(event.Error.Code), Type: event.Error.Type, Message: event.Error.Message}
 	}
 	if event.Response != nil {
@@ -360,7 +364,7 @@ func observeWSPassthroughEvent(stats *wsPassthroughStats, data []byte) bool {
 		if event.Response.Usage != nil {
 			stats.Usage = event.Response.Usage.ToLLMUsage()
 		}
-		if event.Response.Error != nil && (event.Response.Error.Message != "" || event.Response.Error.Type != "" || normalizeWSUpstreamErrorCode(event.Response.Error.Code) != "") {
+		if event.Response.Error.present() {
 			if status == 0 {
 				status = http.StatusBadGateway
 			}

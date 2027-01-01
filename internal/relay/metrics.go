@@ -276,7 +276,7 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 			"ws", m.UsedWS,
 		}
 		if m.compact != nil {
-			fields = append(fields, "compact", &m.compact.RelayLogCompact)
+			fields = append(fields, "compact", true)
 		}
 		if success {
 			log.Infow("relay.complete", fields...)

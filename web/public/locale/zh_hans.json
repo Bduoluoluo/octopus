@@ -719,66 +719,13 @@
     }
   },
   "log": {
-    "compact": {
-      "title": "上下文压缩",
-      "transport": {
-        "http_sse": "SSE",
-        "http_json": "JSON",
-        "websocket": "WebSocket"
-      },
-      "path": {
-        "native": "原生",
-        "summary": "兼容摘要"
-      },
-      "reason": {
-        "configured": "指定摘要模式",
-        "cached_unsupported": "缓存显示不支持原生压缩",
-        "unsupported": "上游不支持，自动回退",
-        "no_compaction": "未返回可用压缩项，自动回退"
-      },
-      "call": "上游调用",
-      "start": "发起",
-      "headers": "响应头",
-      "firstOutput": "上游首次输出",
-      "completed": "上游完成",
-      "downstream": "下游首次写入",
-      "timingHint": "从请求开始计时，— 表示未观测到该事件。",
-      "written": "服务端已写完",
-      "writeFailed": "服务端写入失败",
-      "notWritten": "尚未写入结果",
-      "heartbeats": "心跳 {count} 次",
-      "firstHeartbeat": "首次心跳",
-      "stage": {
-        "preparing": "准备请求",
-        "waiting_for_headers": "等待上游响应头",
-        "reading_error": "读取上游错误响应",
-        "waiting_for_output": "等待上游输出",
-        "waiting_for_completion": "等待上游完成",
-        "validating": "校验压缩结果",
-        "writing_response": "写回结果",
-        "completed": "已完成"
-      },
-      "failure": {
-        "downstream_canceled": "下游断开",
-        "downstream_deadline": "下游请求超时",
-        "downstream_write_failed": "下游写入失败",
-        "first_token_timeout": "首个输出超时",
-        "request_timeout": "请求超时",
-        "local_budget_exceeded": "内部时限已到",
-        "unknown_cancellation": "取消来源不明",
-        "upstream_incomplete": "上游响应不完整",
-        "upstream_canceled": "上游取消压缩",
-        "upstream_timeout": "上游超时",
-        "upstream_error": "上游请求失败",
-        "invalid_result": "压缩结果处理失败"
-      }
-    },
     "modelMismatch": "模型不一致",
     "modelMismatchHint": "上游请求：{requested}；上游返回：{returned}；下游返回：{downstream}",
     "list": {
       "noMore": "没有更多日志了"
     },
     "card": {
+      "compact": "压缩",
       "error": "错误",
       "errorInfo": "错误信息",
       "firstToken": "首字",

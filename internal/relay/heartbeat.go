@@ -3,8 +3,6 @@ package relay
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -13,16 +11,18 @@ import (
 	"github.com/gin-gonic/gin"
 	dbmodel "github.com/xuanli27/octopus/internal/model"
 	"github.com/xuanli27/octopus/internal/op"
+	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/server/resp"
 	"github.com/xuanli27/octopus/internal/utils/log"
 	"github.com/xuanli27/octopus/internal/utils/safe"
 )
 
 type earlyHeartbeat struct {
-	ctx       context.Context
-	cancel    context.CancelCauseFunc
-	done      chan struct{}
-	headerSet atomic.Bool
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	stopWriter context.CancelFunc
+	done       chan struct{}
+	headerSet  atomic.Bool
 	// Only read these fields after Stop has joined the writer.
 	first    time.Time
 	count    int
@@ -39,8 +39,11 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancelCause(c.Request.Context())
-	h := &earlyHeartbeat{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	// Handing the writer to the stream must not cancel its upstream HTTP
+	// read. Only a failed heartbeat or request teardown cancels that read.
+	upstream, cancel := context.WithCancelCause(c.Request.Context())
+	ctx, stopWriter := context.WithCancel(upstream)
+	h := &earlyHeartbeat{ctx: upstream, cancel: cancel, stopWriter: stopWriter, done: make(chan struct{})}
 	safe.Go("relay-early-heartbeat", func() {
 		defer close(h.done)
 		timer := time.NewTimer(time.Duration(delay) * time.Second)
@@ -56,10 +59,7 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 
 		// This goroutine owns the writer until Hand or Stop has returned.
 		w := c.Writer
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("X-Accel-Buffering", "no")
+		stream.SetSSEHeaders(w.Header())
 		w.WriteHeader(http.StatusOK)
 		h.headerSet.Store(true)
 		ticker := time.NewTicker(interval)
@@ -67,7 +67,7 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 		for {
 			if err := writeSSEHeartbeat(w); err != nil {
 				log.Debugf("early heartbeat write failed: %v", err)
-				h.writeErr = errors.Join(errDownstreamWrite, err)
+				h.writeErr = err
 				cancel(h.writeErr)
 				return
 			}
@@ -89,15 +89,19 @@ func startEarlyHeartbeat(c *gin.Context, isStream bool) *earlyHeartbeat {
 }
 
 func (h *earlyHeartbeat) Hand() {
-	h.Stop()
+	if h == nil {
+		return
+	}
+	h.stopWriter()
+	<-h.done
 }
 
 func (h *earlyHeartbeat) Stop() {
 	if h == nil {
 		return
 	}
+	h.Hand()
 	h.cancel(nil)
-	<-h.done
 }
 
 func (h *earlyHeartbeat) HeaderWritten() bool {
@@ -133,11 +137,6 @@ func (h *earlyHeartbeat) FlushOrError(c *gin.Context, statusCode int, message st
 	w.Flush()
 }
 
-type streamHeartbeatWriter interface {
-	Write([]byte) (int, error)
-	Flush()
-}
-
 func streamHeartbeatInterval() time.Duration {
 	interval, err := op.SettingGetInt(dbmodel.SettingKeySSEHeartbeatInterval)
 	if err != nil || interval <= 0 {
@@ -155,24 +154,7 @@ func newStreamHeartbeatTicker() (*time.Ticker, <-chan time.Time) {
 	return ticker, ticker.C
 }
 
-func writeSSEHeartbeat(writer streamHeartbeatWriter) error {
-	if n, err := writer.Write([]byte(":\n\n")); err != nil {
-		return err
-	} else if n != 3 {
-		return io.ErrShortWrite
-	}
-	return flushDownstream(writer)
-}
-
-// Gin's Flush discards network errors. Once Write has committed the headers,
-// use the underlying HTTP writer's FlushError when available.
-func flushDownstream(writer streamHeartbeatWriter) error {
-	if wrapped, ok := writer.(interface{ Unwrap() http.ResponseWriter }); ok {
-		err := http.NewResponseController(wrapped.Unwrap()).Flush()
-		if !errors.Is(err, http.ErrNotSupported) {
-			return err
-		}
-	}
-	writer.Flush()
-	return nil
+func writeSSEHeartbeat(writer StreamWriter) error {
+	_, err := stream.WriteAndFlush(writer, []byte(":\n\n"))
+	return err
 }

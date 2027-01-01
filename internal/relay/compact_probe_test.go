@@ -38,6 +38,7 @@ func TestCompactProbeMakesOneNativeRequest(t *testing.T) {
 				assert.Contains(t, string(body), `"service_tier":"priority"`)
 				assert.EqualValues(t, 1, calls.Add(1))
 				assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))
+				assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
 				assert.Contains(t, r.Header.Get("X-Codex-Beta-Features"), "remote_compaction_v2")
 				assert.Equal(t, 1, strings.Count(string(body), "compaction_trigger"))
 				assert.NotContains(t, string(body), "verification code")

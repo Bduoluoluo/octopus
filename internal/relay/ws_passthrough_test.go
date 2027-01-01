@@ -132,6 +132,9 @@ func TestForwardViaWSPassthroughNormalizesPayloadAndRecordsMetrics(t *testing.T)
 	if req.metrics.WSExecMode == nil || *req.metrics.WSExecMode != model.RelayLogWSExecModePassthrough {
 		t.Fatalf("expected passthrough ws exec mode, got %#v", req.metrics.WSExecMode)
 	}
+	if req.metrics.FirstTokenTime.IsZero() {
+		t.Fatal("missing first output time for WS passthrough")
+	}
 	if req.metrics.InternalResponse == nil || req.metrics.InternalResponse.ID != "resp_passthrough" {
 		t.Fatalf("expected internal response id to be captured, got %#v", req.metrics.InternalResponse)
 	}

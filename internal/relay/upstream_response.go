@@ -136,8 +136,10 @@ func streamEventHasContent(data []byte, eventType string) bool {
 		Choices []struct {
 			Delta model.Message `json:"delta"`
 		} `json:"choices"`
-		Delta        json.RawMessage           `json:"delta"`
-		ContentBlock *model.StreamContentBlock `json:"content_block"`
+		Delta        json.RawMessage `json:"delta"`
+		ContentBlock *struct {
+			Type, Name, Text, Thinking, Data string
+		} `json:"content_block"`
 	}
 	if json.Unmarshal(data, &payload) != nil {
 		return false
@@ -146,11 +148,12 @@ func streamEventHasContent(data []byte, eventType string) bool {
 		payload.Type = eventType
 	}
 	switch payload.Type {
-	case "ping", "message_start", "content_block_stop", "response.created", "response.in_progress", "response.queued", "response.content_part.added":
+	case "ping", "message_start", "content_block_stop", "response.created", "response.in_progress", "response.queued":
 		return false
 	case "message_stop", "message_delta":
 		return false
 	case "response.completed", "response.done", "response.incomplete", "response.output_item.done", "response.content_part.done",
+		"response.content_part.added", "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
 		"response.output_text.done", "response.refusal.done", "response.reasoning_text.done", "response.reasoning_summary_text.done":
 		var output streamOutputPayload
 		return json.Unmarshal(data, &output) == nil && output.hasContent()
@@ -180,20 +183,29 @@ func streamEventHasContent(data []byte, eventType string) bool {
 			return false
 		}
 		block := payload.ContentBlock
-		return strings.TrimSpace(block.Text) != "" || strings.TrimSpace(block.Data) != "" || ((block.Type == "tool_use" || block.Type == "server_tool_use") && strings.TrimSpace(block.Name) != "")
+		return strings.TrimSpace(block.Text) != "" || strings.TrimSpace(block.Thinking) != "" || strings.TrimSpace(block.Data) != "" ||
+			((block.Type == "tool_use" || block.Type == "server_tool_use") && strings.TrimSpace(block.Name) != "")
 	case "response.output_item.added":
-		var item struct {
-			Item struct {
-				Type string `json:"type"`
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"item"`
+		// Some providers include the first text in an added item. Empty
+		// placeholders must still allow failover on a later upstream error.
+		// Tool-specific output can be a string or object instead of an
+		// array. Only message and reasoning items need a content scan.
+		var event struct {
+			Item struct{ Type, ID, Name string } `json:"item"`
 		}
-		_ = json.Unmarshal(data, &item)
-		return item.Item.Type != "" && item.Item.Type != "message" && item.Item.Type != "reasoning" && (item.Item.ID != "" || item.Item.Name != "")
+		if json.Unmarshal(data, &event) != nil {
+			return false
+		}
+		item := event.Item
+		if item.Type == "message" || item.Type == "reasoning" {
+			var output streamOutputPayload
+			return json.Unmarshal(data, &output) == nil && output.Item.hasContent()
+		}
+		return item.Type != "" && (item.ID != "" || item.Name != "")
 	}
 	for _, choice := range payload.Choices {
-		if choiceHasDeliveredContent(&model.Choice{Delta: &choice.Delta}) || choice.Delta.Refusal != "" {
+		if choiceHasDeliveredContent(&model.Choice{Delta: &choice.Delta}) || choice.Delta.Refusal != "" ||
+			strings.TrimSpace(choice.Delta.GetReasoningContent()) != "" {
 			return true
 		}
 	}

@@ -39,6 +39,9 @@ func TestResponsesProbeRequest(t *testing.T) {
 		if request.URL.Path != "/v1/responses" || request.Header.Get("Authorization") != "Bearer test-key" {
 			t.Fatalf("unexpected request: %v", request)
 		}
+		if request.Header.Get("Accept") != "text/event-stream" || request.Header.Get("Accept-Encoding") != "identity" {
+			t.Fatalf("unexpected streaming headers: %v", request.Header)
+		}
 		if body.Model != "selected-model" || !body.Stream || len(body.Instructions) < 6000 || !strings.HasPrefix(body.Instructions, "You are Codex, based on GPT-5.") {
 			t.Fatal("missing Responses model, stream or instructions")
 		}

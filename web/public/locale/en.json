@@ -719,66 +719,13 @@
     }
   },
   "log": {
-    "compact": {
-      "title": "Compaction",
-      "transport": {
-        "http_sse": "SSE",
-        "http_json": "JSON",
-        "websocket": "WebSocket"
-      },
-      "path": {
-        "native": "Native",
-        "summary": "Summary"
-      },
-      "reason": {
-        "configured": "Summary selected",
-        "cached_unsupported": "Cached as unsupported",
-        "unsupported": "Fallback after unsupported operation",
-        "no_compaction": "Fallback after missing checkpoint"
-      },
-      "call": "Upstream call",
-      "start": "Start",
-      "headers": "Headers",
-      "firstOutput": "First upstream output",
-      "completed": "Upstream complete",
-      "downstream": "First downstream write",
-      "timingHint": "Times are relative to request start. A dash means the event was not observed.",
-      "written": "Server write complete",
-      "writeFailed": "Server write failed",
-      "notWritten": "No result written",
-      "heartbeats": "Heartbeats {count}",
-      "firstHeartbeat": "First heartbeat",
-      "stage": {
-        "preparing": "Preparing request",
-        "waiting_for_headers": "Waiting for headers",
-        "reading_error": "Reading upstream error",
-        "waiting_for_output": "Waiting for output",
-        "waiting_for_completion": "Waiting for completion",
-        "validating": "Validating result",
-        "writing_response": "Writing result",
-        "completed": "Completed"
-      },
-      "failure": {
-        "downstream_canceled": "Downstream disconnected",
-        "downstream_deadline": "Downstream deadline exceeded",
-        "downstream_write_failed": "Downstream write failed",
-        "first_token_timeout": "First output timeout",
-        "request_timeout": "Request timeout",
-        "local_budget_exceeded": "Local time limit reached",
-        "unknown_cancellation": "Unknown cancellation source",
-        "upstream_incomplete": "Incomplete upstream response",
-        "upstream_canceled": "Upstream canceled compaction",
-        "upstream_timeout": "Upstream timeout",
-        "upstream_error": "Upstream request failed",
-        "invalid_result": "Result processing failed"
-      }
-    },
     "modelMismatch": "Model mismatch",
     "modelMismatchHint": "Upstream requested: {requested}; upstream returned: {returned}; downstream returned: {downstream}",
     "list": {
       "noMore": "No more logs"
     },
     "card": {
+      "compact": "Compaction",
       "error": "Error",
       "errorInfo": "Error Info",
       "firstToken": "TTFT",

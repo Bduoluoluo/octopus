@@ -58,7 +58,14 @@ func (ra *relayAttempt) forward() (int, error) {
 		}
 	}
 
-	return ra.forwardViaHTTP(ctx)
+	if ra.heartbeat != nil {
+		ctx = ra.heartbeat.ctx
+	}
+	status, err := ra.forwardViaHTTP(ctx)
+	if cause := context.Cause(ctx); errors.Is(cause, errDownstreamWrite) {
+		return status, cause
+	}
+	return status, err
 }
 
 // forwardViaWS attempts to forward via upstream WebSocket.
@@ -130,6 +137,9 @@ func (ra *relayAttempt) forwardViaWS(ctx context.Context) (int, error) {
 	err = ra.handleWSStreamResponseV2(ctx, reader)
 	if err != nil {
 		wsUpstreamPool.RemoveConn(pc)
+		if errors.Is(err, errDownstreamWrite) {
+			return 0, err
+		}
 		log.Debugf("upstream WS stream failed (channel=%s, key=%d, continuation=%t, written=%t, status=%d, err=%v)",
 			ra.channel.Name, ra.usedKey.ID, continuation, ra.getStreamWriter().Written(), reader.FailureStatus(), err)
 		var eventErr *wsUpstreamEventError
@@ -192,6 +202,9 @@ func (ra *relayAttempt) retryViaFreshUpstreamWS(ctx context.Context, reqBody []b
 	streamErr := ra.handleWSStreamResponseV2(ctx, reader)
 	if streamErr != nil {
 		wsUpstreamPool.RemoveConn(redialed)
+		if errors.Is(streamErr, errDownstreamWrite) {
+			return 0, streamErr, true
+		}
 		log.Debugf("fresh upstream WS redial stream failed (channel=%s, key=%d, status=%d, err=%v)",
 			ra.channel.Name, ra.usedKey.ID, reader.FailureStatus(), streamErr)
 		var eventErr *wsUpstreamEventError
@@ -277,6 +290,10 @@ func (ra *relayAttempt) forwardViaHTTP(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer response.Body.Close()
+	streaming := req.Stream != nil && *req.Stream
+	if streaming {
+		helper.DecodeSSEGzip(response)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		ra.retryAfter = parseRetryAfter(response.Header.Get("Retry-After"))
 		body, err := io.ReadAll(response.Body)
@@ -289,7 +306,6 @@ func (ra *relayAttempt) forwardViaHTTP(ctx context.Context) (int, error) {
 		return statusCode, fmt.Errorf("upstream error: %d: %s", response.StatusCode, message)
 	}
 
-	streaming := req.Stream != nil && *req.Stream
 	switch {
 	case passthrough && streaming:
 		err = ra.handleStreamResponsePassthroughV2(ctx, response, adapter.PassthroughConfig())
@@ -452,6 +468,11 @@ func (ra *relayAttempt) copyHeaders(outboundRequest *http.Request) {
 	}
 	if outboundRequest.Header.Get("User-Agent") == "" {
 		outboundRequest.Header.Set("User-Agent", "")
+	}
+	// An SDK's generic JSON Accept header must not override stream mode.
+	// Explicit channel headers still take precedence.
+	if req := ra.internalRequest; req != nil && req.Stream != nil && *req.Stream {
+		helper.SetSSERequestHeaders(outboundRequest.Header)
 	}
 	if len(ra.channel.CustomHeader) > 0 {
 		for _, header := range ra.channel.CustomHeader {

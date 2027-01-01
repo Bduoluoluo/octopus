@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xuanli27/octopus/internal/relay/stream"
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
@@ -97,8 +98,8 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 	if compact.CreatedAt == 0 {
 		compact.CreatedAt = time.Now().Unix()
 	}
-	stream := ra.internalRequest.Stream != nil && *ra.internalRequest.Stream
-	payload, err := compactWireResponse(compact, stream)
+	streaming := ra.internalRequest.Stream != nil && *ra.internalRequest.Stream
+	payload, err := compactWireResponse(compact, streaming)
 	if err != nil {
 		return 0, err
 	}
@@ -111,11 +112,10 @@ func (ra *relayAttempt) forwardCompactV2(ctx context.Context) (int, error) {
 	if !w.Written() {
 		copyProxyResponseHeaders(w.Header(), result.header)
 		w.Header().Set("X-Octopus-Compact-Path", compactPathNative)
-		w.Header().Set("Content-Type", "application/json")
-		if stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("X-Accel-Buffering", "no")
+		if streaming {
+			stream.SetSSEHeaders(w.Header())
+		} else {
+			w.Header().Set("Content-Type", "application/json")
 		}
 	}
 	written, err := ra.metrics.writeCompact(ra.requestContext(), w, payload)

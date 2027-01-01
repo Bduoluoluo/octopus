@@ -89,11 +89,7 @@ func NewStreamProcessor(config StreamConfig) *StreamProcessor {
 // Run executes the unified stream processing loop.
 func (p *StreamProcessor) Run() error {
 	// Set SSE response headers
-	headers := p.config.Writer.Header()
-	headers.Set("Content-Type", "text/event-stream")
-	headers.Set("Cache-Control", "no-cache")
-	headers.Set("Connection", "keep-alive")
-	headers.Set("X-Accel-Buffering", "no")
+	SetSSEHeaders(p.config.Writer.Header())
 
 	// Only an idle downstream needs a heartbeat. Upstream frames filtered
 	// out by Transform must not postpone it.
@@ -158,7 +154,7 @@ func (p *StreamProcessor) Run() error {
 			return p.handleFirstTokenTimeout()
 
 		case <-heartbeatC:
-			if err := p.writeHeartbeat(); err != nil {
+			if _, err := WriteAndFlush(p.config.Writer, []byte(":\n\n")); err != nil {
 				return err
 			}
 			p.heartbeat.Reset(p.config.HeartbeatInterval)
@@ -216,6 +212,11 @@ func (p *StreamProcessor) Run() error {
 					firstTokenC = nil
 				}
 			}
+			// A provider can keep the HTTP body open after the final event.
+			// Run the normal codec EOF checks and flush any final output now.
+			if p.config.TerminalSeen != nil && p.config.TerminalSeen() {
+				return p.finalize()
+			}
 		}
 	}
 }
@@ -237,24 +238,16 @@ func (p *StreamProcessor) processEvent(data []byte) error {
 		output = data // Passthrough
 	}
 
-	if _, err := p.config.Writer.Write(output); err != nil {
-		return fmt.Errorf("write error: %w", err)
+	n, err := WriteAndFlush(p.config.Writer, output)
+	if n > 0 {
+		p.payloadWritten = true
 	}
-
-	p.payloadWritten = true
-	p.config.Writer.Flush()
+	if err != nil {
+		return err
+	}
 	if p.heartbeat != nil {
 		p.heartbeat.Reset(p.config.HeartbeatInterval)
 	}
-	return nil
-}
-
-// writeHeartbeat sends SSE heartbeat (comment line).
-func (p *StreamProcessor) writeHeartbeat() error {
-	if _, err := p.config.Writer.Write([]byte(":\n\n")); err != nil {
-		return err
-	}
-	p.config.Writer.Flush()
 	return nil
 }
 
@@ -305,10 +298,9 @@ func (p *StreamProcessor) finalize() error {
 		return endErr
 	}
 	if len(finalOutput) > 0 {
-		if _, err := p.config.Writer.Write(finalOutput); err != nil {
-			return fmt.Errorf("write error: %w", err)
+		if _, err := WriteAndFlush(p.config.Writer, finalOutput); err != nil {
+			return err
 		}
-		p.config.Writer.Flush()
 	}
 
 	log.Debugf("stream end (payload_written=%t)", p.payloadWritten)

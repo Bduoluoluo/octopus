@@ -3,16 +3,16 @@ package relay
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"time"
 
 	"github.com/xuanli27/octopus/internal/model"
+	"github.com/xuanli27/octopus/internal/relay/stream"
 )
 
 var (
-	errDownstreamWrite   = errors.New("downstream write failed")
+	errDownstreamWrite   = stream.ErrDownstreamWrite
 	errCompactIncomplete = errors.New("compact stream ended before completion")
 	errCompactCanceled   = errors.New("upstream canceled compaction")
 )
@@ -139,7 +139,7 @@ func (m *RelayMetrics) writeCompact(ctx context.Context, w StreamWriter, payload
 	t.Stage = "writing_response"
 	t.WriteStarted = true
 	start := time.Now()
-	n, err := w.Write(payload)
+	n, err := stream.WriteAndFlush(w, payload)
 	written := n > 0 || (t.Transport == "websocket" && w.Written())
 	if written {
 		t.DownstreamFirstOutputMS = t.offset(start)
@@ -147,14 +147,8 @@ func (m *RelayMetrics) writeCompact(ctx context.Context, w StreamWriter, payload
 			m.SetFirstTokenTime(start)
 		}
 	}
-	if err == nil && n != len(payload) {
-		err = io.ErrShortWrite
-	}
-	if err == nil {
-		err = flushDownstream(w)
-	}
 	if err != nil {
-		return written, fmt.Errorf("%w: %w", errDownstreamWrite, err)
+		return written, err
 	}
 	t.WriteSucceeded = true
 	t.Stage = "completed"

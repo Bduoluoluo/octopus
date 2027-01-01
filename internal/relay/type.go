@@ -128,6 +128,7 @@ type relayAttempt struct {
 	remainingKeys        int
 	firstTokenTimeOutSec int
 	firstTokenBudget     *firstTokenBudget
+	streamTerminal       bool          // Set by the decoder after the last protocol event.
 	retryAfter           time.Duration // forward() 提取后暂存
 }
 

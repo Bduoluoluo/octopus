@@ -36,7 +36,7 @@ func BuildResponsesProbeRequest(ctx context.Context, baseURL, key, modelName str
 	}
 	return newJSONRequest(ctx, http.MethodPost, normalizeBaseURL(baseURL, "v1")+"/responses", body, func(request *http.Request) {
 		request.Header.Set("Authorization", "Bearer "+key)
-		request.Header.Set("Accept", "text/event-stream")
+		SetSSERequestHeaders(request.Header)
 	})
 }
 
@@ -109,6 +109,7 @@ func ValidateResponsesProbe(response *http.Response) error {
 }
 
 func ReadResponsesProbe(response *http.Response) (string, error) {
+	DecodeSSEGzip(response)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024))
 		if err != nil {

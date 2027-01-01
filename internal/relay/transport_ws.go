@@ -48,20 +48,12 @@ func (r *wsUpstreamReader) ReadEvent(ctx context.Context) ([]byte, error) {
 
 	// Check for error and terminal events.
 	var event struct {
-		Type   string `json:"type"`
-		Status int    `json:"status"`
-		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Type    string `json:"type"`
-		} `json:"error"`
+		Type     string          `json:"type"`
+		Status   json.RawMessage `json:"status"`
+		Error    *wsErrorDetail  `json:"error"`
 		Response *struct {
-			Status string `json:"status"`
-			Error  *struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Type    string `json:"type"`
-			} `json:"error"`
+			Status string         `json:"status"`
+			Error  *wsErrorDetail `json:"error"`
 		} `json:"response"`
 	}
 	if json.Unmarshal(data, &event) == nil {
@@ -71,23 +63,21 @@ func (r *wsUpstreamReader) ReadEvent(ctx context.Context) ([]byte, error) {
 		if event.Response != nil && (event.Response.Status == "failed" || event.Response.Status == "incomplete" || event.Response.Status == "cancelled" || event.Response.Status == "canceled") {
 			r.done = true
 		}
-		if isWSStreamErrorEvent(event.Type) || event.Error != nil || (event.Response != nil && event.Response.Error != nil) {
-			if event.Status > 0 {
-				r.statusCode = event.Status
+		detail := event.Error
+		if event.Response != nil && event.Response.Error.present() {
+			detail = event.Response.Error
+		}
+		if isWSStreamErrorEvent(event.Type) || detail.present() {
+			var status int
+			if json.Unmarshal(event.Status, &status) == nil && status > 0 {
+				r.statusCode = status
 			} else if r.statusCode < 400 {
 				r.statusCode = http.StatusBadGateway
 			}
-			errCode := ""
-			errMsg := "upstream ws error"
-			if event.Error != nil {
-				errMsg = event.Error.Message
-				errCode = event.Error.Code
+			if !detail.present() {
+				return nil, &wsUpstreamEventError{Message: "upstream ws error", Status: r.statusCode}
 			}
-			if event.Response != nil && event.Response.Error != nil {
-				errMsg = event.Response.Error.Message
-				errCode = event.Response.Error.Code
-			}
-			return nil, &wsUpstreamEventError{Message: errMsg, Code: errCode, Status: r.statusCode}
+			return nil, &wsUpstreamEventError{Message: detail.Message, Code: normalizeWSUpstreamErrorCode(detail.Code), Type: detail.Type, Status: r.statusCode}
 		}
 	}
 
