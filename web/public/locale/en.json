@@ -726,6 +726,8 @@
     },
     "card": {
       "compact": "Compaction",
+      "webSearch": "Web search",
+      "searchPerCall": "Web search · Per call",
       "error": "Error",
       "errorInfo": "Error Info",
       "firstToken": "TTFT",

@@ -133,6 +133,7 @@ func streamEventHasContent(data []byte, eventType string) bool {
 	}
 	var payload struct {
 		Type    string `json:"type"`
+		ItemID  string `json:"item_id"`
 		Choices []struct {
 			Delta model.Message `json:"delta"`
 		} `json:"choices"`
@@ -152,6 +153,11 @@ func streamEventHasContent(data []byte, eventType string) bool {
 		return false
 	case "message_stop", "message_delta":
 		return false
+	case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed",
+		"response.file_search_call.in_progress", "response.file_search_call.searching", "response.file_search_call.completed":
+		// Some gateways omit output_item.added. A search with an item ID
+		// is already visible tool activity and can take longer than TTFT.
+		return strings.TrimSpace(payload.ItemID) != ""
 	case "response.completed", "response.done", "response.incomplete", "response.output_item.done", "response.content_part.done",
 		"response.content_part.added", "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
 		"response.output_text.done", "response.refusal.done", "response.reasoning_text.done", "response.reasoning_summary_text.done":
@@ -242,6 +248,7 @@ func streamEventHasContent(data []byte, eventType string) bool {
 
 type streamOutputPayload struct {
 	Type     string                `json:"type"`
+	ID       string                `json:"id"`
 	Text     string                `json:"text"`
 	Refusal  string                `json:"refusal"`
 	Name     string                `json:"name"`
@@ -261,6 +268,9 @@ func (payload *streamOutputPayload) hasContent() bool {
 		return true
 	}
 	if (payload.Type == "function_call" || payload.Type == "custom_tool_call") && payload.Name != "" {
+		return true
+	}
+	if (payload.Type == "web_search_call" || payload.Type == "file_search_call") && strings.TrimSpace(payload.ID) != "" {
 		return true
 	}
 	if payload.Response.hasContent() || payload.Item.hasContent() || payload.Part.hasContent() {

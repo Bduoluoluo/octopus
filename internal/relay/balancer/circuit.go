@@ -24,6 +24,7 @@ const (
 
 	FailureHard FailureKind = iota
 	FailureSoftRateLimit
+	FailureRequestRejected
 )
 
 // circuitEntry 单个熔断器条目
@@ -267,6 +268,15 @@ func RecordFailure(channelID, keyID int, modelName string, kind FailureKind) {
 
 	entry.LastFailureTime = time.Now()
 	entry.HalfOpenSince = time.Time{}
+
+	// An individual request can be rejected by a healthy endpoint. Release
+	// a probe slot without adding a failure to other requests' history.
+	if kind == FailureRequestRejected {
+		if entry.State == StateHalfOpen {
+			entry.State = StateClosed
+		}
+		return
+	}
 
 	switch entry.State {
 	case StateClosed:

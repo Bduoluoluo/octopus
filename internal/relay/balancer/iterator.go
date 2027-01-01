@@ -222,6 +222,12 @@ func (it *Iterator) Skip(channelID, channelKeyID int, channelName, msg string) {
 }
 
 func (it *Iterator) ChannelKeys(channel *model.Channel) iter.Seq2[model.ChannelKey, int] {
+	return it.ChannelKeysForCircuit(channel, it.Item().ModelName)
+}
+
+// ChannelKeysForCircuit lets an optional endpoint track its own failures
+// without opening the circuit for ordinary requests to the same model.
+func (it *Iterator) ChannelKeysForCircuit(channel *model.Channel, circuitModel string) iter.Seq2[model.ChannelKey, int] {
 	return func(yield func(model.ChannelKey, int) bool) {
 		keys := channel.OrderedKeys(model.ChannelKeySelectOptions{
 			PreferredKeyID: it.StickyKeyID(),
@@ -232,7 +238,7 @@ func (it *Iterator) ChannelKeys(channel *model.Channel) iter.Seq2[model.ChannelK
 			return
 		}
 		for index, key := range keys {
-			if it.SkipCircuitBreak(channel.ID, key.ID, channel.Name) {
+			if it.skipCircuitBreak(channel.ID, key.ID, channel.Name, circuitModel) {
 				continue
 			}
 			if !yield(key, len(keys)-index-1) {
@@ -242,9 +248,7 @@ func (it *Iterator) ChannelKeys(channel *model.Channel) iter.Seq2[model.ChannelK
 	}
 }
 
-// SkipCircuitBreak 检查熔断状态，若已熔断自动记录（含剩余冷却时间）并返回 true
-func (it *Iterator) SkipCircuitBreak(channelID, channelKeyID int, channelName string) bool {
-	modelName := it.candidates[it.index].ModelName
+func (it *Iterator) skipCircuitBreak(channelID, channelKeyID int, channelName, modelName string) bool {
 	tripped, remaining := IsTripped(channelID, channelKeyID, modelName)
 	if !tripped {
 		return false

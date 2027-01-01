@@ -515,7 +515,7 @@ func runWSRelay(ctx context.Context, req *relayRequest, group *dbmodel.Group) ws
 				continue
 			}
 
-			if req.compactV2 && !supportsResponsesCompact(channel.Type) {
+			if req.compactV2 && !supportsNativeResponses(channel.Type) {
 				req.iter.Skip(channel.ID, 0, channel.Name, "remote compaction requires Responses")
 				continue
 			}

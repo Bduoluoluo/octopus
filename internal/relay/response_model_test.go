@@ -294,7 +294,8 @@ func TestResponseModelCompactProxy(t *testing.T) {
 	iter := balancer.NewIterator(dbmodel.Group{Mode: dbmodel.GroupModeFailover, Items: []dbmodel.GroupItem{{ChannelID: 1, ModelName: "public-model"}}}, 1, "public-model")
 	iter.Next()
 	metrics := NewRelayMetrics(1, "public-model", nil, nil)
-	_, _, err := forwardResponsesCompact(ginContext, metrics, iter, channel, dbmodel.ChannelKey{ID: 1, ChannelKey: "test"}, []byte(`{"model":"public-model","input":"hi"}`))
+	request := standaloneRequest{path: compactPath, body: []byte(`{"model":"public-model","input":"hi"}`)}
+	_, _, err := request.forward(ginContext, metrics, iter, channel, dbmodel.ChannelKey{ID: 1, ChannelKey: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +324,8 @@ func TestCompactInvalidSuccessLeavesResponseUnwritten(t *testing.T) {
 		iter := balancer.NewIterator(dbmodel.Group{Items: []dbmodel.GroupItem{{ChannelID: 1, ModelName: "model"}}}, 1, "model")
 		iter.Next()
 		metrics := NewRelayMetrics(1, "model", nil, nil)
-		code, _, err := forwardResponsesCompact(ctx, metrics, iter, channel, dbmodel.ChannelKey{ID: 1, ChannelKey: "test"}, []byte(`{"model":"model","input":"hi"}`))
+		request := standaloneRequest{path: compactPath, body: []byte(`{"model":"model","input":"hi"}`)}
+		code, _, err := request.forward(ctx, metrics, iter, channel, dbmodel.ChannelKey{ID: 1, ChannelKey: "test"})
 		server.Close()
 		if err == nil || code != tc.status || ctx.Writer.Written() || metrics.InternalResponse != nil {
 			t.Fatalf("invalid compact response %q: code=%d err=%v written=%t", tc.body, code, err, ctx.Writer.Written())

@@ -27,6 +27,10 @@ func init() {
 				Handle(responseCompact),
 		).
 		AddRoute(
+			router.NewRoute("/alpha/search", http.MethodPost).
+				Handle(relay.HandleAlphaSearch),
+		).
+		AddRoute(
 			router.NewRoute("/messages", http.MethodPost).
 				Handle(message),
 		)

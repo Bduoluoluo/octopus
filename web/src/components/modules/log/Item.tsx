@@ -40,12 +40,17 @@ import { useUpdateSiteChannelModelDisabled } from '@/api/endpoints/site-channel'
 export type LogSiteActionTarget = ApiLogSiteActionTarget;
 export type LogSiteActionTargets = ApiLogSiteActionTargets;
 
-function CompactBadge({ log }: { log: RelayLog }) {
+function isCodexSearch(log: RelayLog): boolean {
+    return log.billing_model === 'web_search' && log.billing_tier === 'per_call';
+}
+
+function OperationBadge({ log }: { log: RelayLog }) {
     const t = useTranslations('log.card');
-    if (!log.compact) return null;
+    const search = isCodexSearch(log);
+    if (!log.compact && !search) return null;
     return (
         <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-xs">
-            {t('compact')}
+            {search ? t('webSearch') : t('compact')}
         </Badge>
     );
 }
@@ -620,6 +625,7 @@ function buildLogDiagnosticReport(log: RelayLog): string {
     lines.push(`tokens: in=${log.input_tokens} out=${log.output_tokens} cost=${log.cost}`);
     lines.push(`latency: ftut=${log.ftut}ms total=${log.use_time}ms`);
     if (log.compact) lines.push('compact: true');
+    if (isCodexSearch(log)) lines.push('endpoint: /v1/alpha/search');
     if (log.error) lines.push(`error: ${log.error}`);
     const attempts = log.attempts ?? [];
     if (attempts.length > 0) {
@@ -792,7 +798,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                                     <span className="font-semibold text-card-foreground truncate" title={log.request_model_name}>
                                         {log.request_model_name}
                                     </span>
-                                    <CompactBadge log={log} />
+                                    <OperationBadge log={log} />
                                     <ModelMismatchBadge log={log} />
                                     <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/50" />
                                     {hasMultipleAttempts ? (
@@ -886,7 +892,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                             <div className="flex min-w-0 flex-1 items-center gap-2">
                                 <ModelAvatar size={28} />
                                 <span className="font-semibold text-card-foreground truncate">{log.request_model_name}</span>
-                                <CompactBadge log={displayLog} />
+                                <OperationBadge log={displayLog} />
                                 <ModelMismatchBadge log={log} />
                                 <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/50" />
                                 {hasMultipleAttempts ? (
@@ -1177,7 +1183,7 @@ export function LogCard({ log }: { log: RelayLog }) {
                                 </span>
                                 {log.billing_model ? (
                                     <span className="text-muted-foreground">
-                                        {log.billing_model} · {log.billing_tier || 'standard'}
+                                        {isCodexSearch(log) ? t('searchPerCall') : `${log.billing_model} · ${log.billing_tier || 'standard'}`}
                                         {log.long_context && <span> · {t('longContext')}</span>}
                                     </span>
                                 ) : log.billing_tier && !hasError ? (

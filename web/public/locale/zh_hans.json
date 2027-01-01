@@ -726,6 +726,8 @@
     },
     "card": {
       "compact": "压缩",
+      "webSearch": "网页搜索",
+      "searchPerCall": "网页搜索 · 按次计费",
       "error": "错误",
       "errorInfo": "错误信息",
       "firstToken": "首字",

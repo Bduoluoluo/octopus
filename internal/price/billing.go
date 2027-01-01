@@ -8,12 +8,18 @@ import (
 	"github.com/xuanli27/octopus/internal/transformer/model"
 )
 
-// Charge describes the token charges for one attempt, at its original start time.
+// Charge describes the charges for one attempt, at its original start time.
 type Charge struct {
 	Model         string
 	Tier          string
 	LongContext   bool
 	Input, Output float64
+}
+
+// CodexSearch matches Sub2API's default for an alpha/search request
+// ($10 per 1,000 calls), independent of the chat model and service tier.
+func CodexSearch() Charge {
+	return Charge{Model: "web_search", Tier: "per_call", Output: 0.01}
 }
 
 func normalizeTier(tier string) string {

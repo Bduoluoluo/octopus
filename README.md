@@ -109,6 +109,7 @@ Set the base URL of an OpenAI-compatible client to `http://127.0.0.1:8080/v1`. T
 | `GET` | `/v1/models` | List models permitted by the access key's route group and model rules |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/responses` | OpenAI Responses, including streaming and `compaction_trigger` |
+| `POST` | `/v1/alpha/search` | Codex standalone web search and page navigation, returning JSON |
 | `GET` | `/v1/responses` | Upgrade to a Responses WebSocket connection |
 | `POST` | `/v1/responses/compact` | Standalone compaction with a JSON response |
 | `POST` | `/v1/messages` | Anthropic Messages |
@@ -148,6 +149,15 @@ Existing routes and keys migrate to the permanent `default` route group. Deletin
 </details>
 
 See the [routing guide](docs/MODEL_ROUTING.md) and [glossary](docs/TERMINOLOGY.md) for more detail. Both are in Chinese.
+
+## Codex web search
+
+Codex sends [`web.run`](https://github.com/openai/codex/blob/main/codex-rs/ext/web-search/src/tool.rs) calls separately to `POST /v1/alpha/search`. Octopus forwards web, literature and image searches, page opens, link clicks, in-page finds and PDF screenshots. The conversation can use HTTP or WebSocket. The hosted `web_search` tool continues to use `/v1/responses`.
+
+- Select an **OpenAI Responses** channel. For Sub2API, use its `https://host/v1` as the channel base URL. Point the Codex `base_url` at Octopus's `/v1` and allow `POST /v1/alpha/search` through any reverse proxy.
+- Keep the model name and settings that work when connecting directly. Custom providers can opt in with `supports_standalone_web_search = true` under `[model_providers.<name>]`. Some clients also require the experimental `standalone_web_search = true` under `[features]`. Check that the top-level `web_search` setting is not `"disabled"`. The [model's capabilities](https://github.com/openai/codex/blob/main/codex-rs/ext/web-search/src/extension.rs) determine whether Codex offers literature search.
+- Octopus checks the key's permissions and model route, preserves `commands`, `settings`, `input` and result references, and skips chat parameter overrides and prompt suffixes. Follow-up calls prefer the same channel and source key for that search session. The upstream must support standalone search. The response limit is 32 MiB per call.
+- The traffic log labels standalone calls as **Web search**. Following the [Sub2API default](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/service/billing_service.go), Octopus estimates $0.01 per successful request, even for multiple commands in one request. Failed calls cost zero and recent conversation input is excluded from token estimates. Actual upstream fees may differ.
 
 ## Codex remote compaction
 

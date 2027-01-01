@@ -172,6 +172,13 @@ func TestUpstreamStreamPreambleAndLegitimateContent(t *testing.T) {
 		{`{"type":"response.output_text.delta","delta":"rate limit exceeded"}`, true},
 		{`{"type":"response.output_item.added","item":{"type":"function_call","id":"tool_1","name":"search"}}`, true},
 		{`{"type":"response.output_item.added","item":{"type":"function_call_output","id":"tool_1","output":"ok"}}`, true},
+		{`{"type":"response.web_search_call.in_progress","item_id":"ws_1","output_index":0}`, true},
+		{`{"type":"response.web_search_call.searching","item_id":"ws_1"}`, true},
+		{`{"type":"response.web_search_call.completed","item_id":"ws_1"}`, true},
+		{`{"type":"response.web_search_call.searching"}`, false},
+		{`{"type":"response.file_search_call.searching","item_id":"fs_1"}`, true},
+		{`{"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_1","action":{"type":"open_page","url":"https://example.org/"}}}`, true},
+		{`{"type":"response.completed","response":{"output":[{"type":"file_search_call","id":"fs_1"}]}}`, true},
 		{`{"type":"response.function_call_arguments.delta","delta":"{}"}`, true},
 		{`{"type":"response.output_audio.delta","delta":"encoded-audio"}`, true},
 		{`{"type":"response.reasoning_summary_text.delta","delta":"Thinking"}`, true},
@@ -183,6 +190,28 @@ func TestUpstreamStreamPreambleAndLegitimateContent(t *testing.T) {
 	} {
 		if got := streamEventHasContent([]byte(test.body), ""); got != test.content {
 			t.Errorf("content=%t expected %t: %s", got, test.content, test.body)
+		}
+	}
+}
+
+func TestResponsesSearchProgressReleasesPreamble(t *testing.T) {
+	for _, framed := range []bool{false, true} {
+		encode := func(s string) []byte {
+			if framed {
+				return []byte("data: " + s + "\n\n")
+			}
+			return []byte(s)
+		}
+		transform := guardedStreamTransform(nil, framed)
+		preamble := encode(`{"type":"response.created","response":{"id":"resp_1"}}`)
+		out, err := transform(t.Context(), preamble)
+		if err != nil || len(out) != 0 {
+			t.Fatalf("premature response: %q %v", out, err)
+		}
+		search := encode(`{"type":"response.web_search_call.searching","item_id":"ws_1","output_index":0}`)
+		out, err = transform(t.Context(), search)
+		if err != nil || string(out) != string(preamble)+string(search) {
+			t.Fatalf("search progress was delayed or changed: %q %v", out, err)
 		}
 	}
 }

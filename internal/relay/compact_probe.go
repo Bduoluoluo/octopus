@@ -19,7 +19,7 @@ type CompactProbeResult struct {
 
 // ProbeCompact validates one native V2 exchange using the selected source key.
 func ProbeCompact(ctx context.Context, ch *model.Channel, name string, index int) (*CompactProbeResult, error) {
-	if ch == nil || !supportsResponsesCompact(ch.Type) {
+	if ch == nil || !supportsNativeResponses(ch.Type) {
 		return nil, errors.New("remote compaction requires an OpenAI Responses channel")
 	}
 	if strings.TrimSpace(ch.GetBaseUrl()) == "" {

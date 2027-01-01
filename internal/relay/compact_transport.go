@@ -21,7 +21,7 @@ type compactCall struct {
 }
 
 func (call compactCall) prepare(ctx context.Context, channel *model.Channel, key string, body []byte, headers http.Header) (*http.Request, error) {
-	req, err := buildResponsesCompactRequest(ctx, channel, key, body)
+	req, err := buildNativeJSONRequest(ctx, channel, key, compactPath, body)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (call compactCall) send(r *compactResult, channel *model.Channel, req *http
 	if call.attempt != nil {
 		response, err = call.attempt.sendRequest(req)
 	} else {
-		response, err = sendCompactRequest(channel, req)
+		response, err = sendNativeJSONRequest(channel, req)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to send compact request: %w", err)

@@ -109,6 +109,7 @@ OpenAI 兼容客户端的 Base URL 可填 `http://127.0.0.1:8080/v1`。下面列
 | `GET` | `/v1/models` | 列出访问密钥所属路由分组内、符合密钥访问规则的模型 |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/responses` | OpenAI Responses，支持流式输出和 `compaction_trigger` |
+| `POST` | `/v1/alpha/search` | Codex 独立搜索与网页访问，返回 JSON |
 | `GET` | `/v1/responses` | 升级为 Responses WebSocket 连接 |
 | `POST` | `/v1/responses/compact` | 独立上下文压缩，返回 JSON |
 | `POST` | `/v1/messages` | Anthropic Messages |
@@ -148,6 +149,15 @@ OpenAI 格式使用 `Authorization: Bearer <访问密钥>`，Anthropic 格式使
 </details>
 
 更多细节见[模型路由](docs/MODEL_ROUTING.md)和[术语表](docs/TERMINOLOGY.md)。
+
+## Codex 网页搜索
+
+当 Codex 使用 [`web.run`](https://github.com/openai/codex/blob/main/codex-rs/ext/web-search/src/tool.rs) 时，搜索请求会单独发往 `POST /v1/alpha/search`。该接口支持转发网页、论文和图片搜索，以及打开页面、点击链接、页内查找和 PDF 截图。对话本身可以使用 HTTP 或 WebSocket。Responses 内置的 `web_search` 仍通过 `/v1/responses` 处理。
+
+- 在 Octopus 中选择 **OpenAI Responses** 渠道。接入 Sub2API 时，将渠道地址设为其 `https://主机/v1`，将 Codex 的 `base_url` 指向 Octopus 的 `/v1`。若另有反向代理，也要放行 `POST /v1/alpha/search`。
+- 沿用直连时能工作的模型名和客户端设置。自定义提供商可在对应的 `[model_providers.<名称>]` 下设置 `supports_standalone_web_search = true`。部分客户端还需要在 `[features]` 下启用实验选项 `standalone_web_search = true`。检查顶层 `web_search` 没有设为 `"disabled"`。论文搜索是否出现在客户端取决于[模型声明的能力](https://github.com/openai/codex/blob/main/codex-rs/ext/web-search/src/extension.rs)。
+- Octopus 按密钥权限和模型分组转发，保留 `commands`、`settings`、`input` 和结果引用，跳过聊天参数覆盖及提示词后缀。后续访问优先复用同一搜索会话的渠道和源密钥。上游需要支持独立搜索，单次响应上限为 32 MiB。
+- 「流量」中独立调用标记为「网页搜索」。参照 [Sub2API 默认费率](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/service/billing_service.go)，每次成功请求本地估算 0.01 美元，一次请求内的多条指令合并计一次。失败不计费，近期对话不重复折算为输入 Token。上游实际收费可能不同。
 
 ## Codex 远端压缩
 

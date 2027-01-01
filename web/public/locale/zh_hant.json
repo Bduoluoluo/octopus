@@ -726,6 +726,8 @@
     },
     "card": {
       "compact": "壓縮",
+      "webSearch": "網頁搜尋",
+      "searchPerCall": "網頁搜尋 · 按次計費",
       "error": "錯誤",
       "errorInfo": "錯誤訊息",
       "firstToken": "首字",

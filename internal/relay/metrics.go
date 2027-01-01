@@ -27,6 +27,8 @@ type RelayMetrics struct {
 	// 首 Token 时间
 	FirstTokenTime time.Time
 	compact        *compactTrace
+	alphaSearch    bool
+	searchResponse []byte
 
 	// 请求和响应内容
 	RawRequest       []byte
@@ -65,7 +67,10 @@ func (m *RelayMetrics) beginAttempt(modelName string) {
 	m.responseModelTrace = responseModelTrace{UpstreamRequestModel: strings.TrimSpace(modelName)}
 	m.TransportInputTokens, m.transportCount = nil, nil
 	m.requestedTier = ""
-	m.charge = price.Charge{}
+	// A standalone search has the same per-call rate on every retry.
+	if !m.alphaSearch {
+		m.charge = price.Charge{}
+	}
 	m.InternalResponse = nil
 	m.ActualModel = ""
 	m.Stats = model.StatsMetrics{}
@@ -216,9 +221,9 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 	}
 
 	channelID, channelName := finalChannel(attempts)
-	// Downstream interruptions skip channel health accounting, but the log
-	// should still identify the channel handling the interrupted compaction.
-	if m.compact != nil && len(attempts) > 0 {
+	// Downstream interruptions skip health accounting. Keep the serving
+	// channel on the log so its visibility policy still applies.
+	if (m.compact != nil || m.alphaSearch) && len(attempts) > 0 {
 		last := attempts[len(attempts)-1]
 		if last.Status == model.AttemptSkipped && last.ChannelKeyID != 0 {
 			channelID, channelName = last.ChannelID, last.ChannelName
@@ -244,7 +249,7 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 	op.StatsSiteModelHourlyRecordAttempts(attempts, m.ActualModel)
 
 	// 上游未上报 usage（或输入侧全为 0）时打告警，便于定位是哪个通道缺失 usage。
-	if success && (m.InternalResponse == nil || m.InternalResponse.Usage == nil ||
+	if success && !m.alphaSearch && (m.InternalResponse == nil || m.InternalResponse.Usage == nil ||
 		m.InternalResponse.Usage.EffectiveInputTokens() == 0) {
 		fallbackInput := 0
 		if m.TransportInputTokens != nil {
@@ -277,6 +282,9 @@ func (m *RelayMetrics) SaveWithChannelStats(ctx context.Context, success bool, e
 		}
 		if m.compact != nil {
 			fields = append(fields, "compact", true)
+		}
+		if m.alphaSearch {
+			fields = append(fields, "alpha_search", true)
 		}
 		if success {
 			log.Infow("relay.complete", fields...)
@@ -366,7 +374,9 @@ func (m *RelayMetrics) saveLog(ctx context.Context, success bool, err error, dur
 		}
 
 		// 响应内容
-		if m.InternalResponse != nil {
+		if m.alphaSearch {
+			relayLog.ResponseContent = string(m.searchResponse)
+		} else if m.InternalResponse != nil {
 			respForLog := m.filterResponseForLog(m.InternalResponse)
 			if respJSON, jsonErr := json.Marshal(respForLog); jsonErr == nil {
 				relayLog.ResponseContent = string(respJSON)
